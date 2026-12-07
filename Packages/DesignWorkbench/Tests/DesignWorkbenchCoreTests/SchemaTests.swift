@@ -1,0 +1,144 @@
+import Foundation
+import Testing
+@testable import DesignWorkbenchCore
+
+@Suite("Schema + fixture parity")
+struct SchemaTests {
+    @Test("bundled example fixture is byte-identical to examples/audio-synth-session.json")
+    func fixtureParity() throws {
+        let onDisk = try Data(contentsOf: URL(fileURLWithPath: RepoPaths.exampleSessionPath))
+        #expect(onDisk.count == 11239)
+        #expect(Data(ExampleSessionFixture.audioSynthSessionJSON.utf8) == onDisk)
+    }
+
+    @Test("example multi-platform session passes validation and decodes typed")
+    func exampleValidates() throws {
+        let raw = try DWJSON.parse(ExampleSessionFixture.audioSynthSessionJSON)
+        #expect(SchemaValidator.sessionErrors(raw).isEmpty)
+        let session = try #require(SchemaValidator.validateSessionSpec(raw).value)
+        #expect(session.project.slug == "harmonic-field")
+        #expect(session.candidates.count >= 2)
+        #expect(session.candidates[0].default3D != nil)
+        #expect(SchemaValidator.validate(session).isOK)
+    }
+
+    @Test("invalid session cases are rejected with schema.ts messages")
+    func invalidSessions() throws {
+        var oneCandidate = try Fixtures.exampleRaw()
+        oneCandidate["candidates"] = [try #require((oneCandidate["candidates"] as? [Any])?.first)]
+        let e1 = SchemaValidator.sessionErrors(oneCandidate)
+        #expect(e1.contains { $0.contains("2 or 3") })
+
+        var missing3d = try Fixtures.exampleRaw()
+        var cands = try #require(missing3d["candidates"] as? [[String: Any]])
+        cands[0].removeValue(forKey: "default3D")
+        missing3d["candidates"] = cands
+        #expect(SchemaValidator.sessionErrors(missing3d).contains { $0.contains("default3D") })
+
+        var badHex = try Fixtures.exampleRaw()
+        var cands2 = try #require(badHex["candidates"] as? [[String: Any]])
+        var palette = try #require(cands2[0]["palette"] as? [String: Any])
+        var light = try #require(palette["light"] as? [String: Any])
+        light["accent"] = "not-a-hex"
+        palette["light"] = light
+        cands2[0]["palette"] = palette
+        badHex["candidates"] = cands2
+        #expect(SchemaValidator.sessionErrors(badHex).contains { $0.contains("#RRGGBB") })
+
+        // JS typeof parity: booleans are not numbers.
+        var boolRound = try Fixtures.exampleRaw()
+        boolRound["round"] = true
+        #expect(!SchemaValidator.sessionErrors(boolRound).isEmpty)
+        #expect(SchemaValidator.validateSessionSpec(NSNull()).errors.count >= 1)
+    }
+
+    @Test("decisions, DTCG tokens, 3D tokens and allowlist validate and reject violations")
+    func decisionsAndTokens() throws {
+        let session = try Fixtures.exampleSession()
+        let decisions = Fixtures.decisions(session, notes: "Keep it crisp.")
+        #expect(SchemaValidator.validate(decisions).isOK)
+
+        let tokens = TokenResolver.resolveDtcgTokens(decisions)
+        #expect(SchemaValidator.validate(tokens).isOK)
+
+        let tokens3d = try #require(TokenResolver.resolveTokens3D(decisions))
+        #expect(SchemaValidator.validate(tokens3d).isOK)
+        #expect(tokens3d.lighting.maxShadowCastingLights.value == 1)
+        let encoded3d = try DWJSON.prettyString(tokens3d)
+        #expect(encoded3d.contains("\"$value\" : 1\n") || encoded3d.contains("\"$value\" : 1,"))
+
+        var invalid3d = tokens3d
+        invalid3d.lighting.maxShadowCastingLights.value = 4
+        let r3d = SchemaValidator.validate(invalid3d)
+        #expect(!r3d.isOK)
+        #expect(r3d.errors.contains { $0.contains("<= 2") })
+
+        var invalidTokens = tokens
+        invalidTokens.color.light.accent.value = "blue"
+        #expect(!SchemaValidator.validate(invalidTokens).isOK)
+
+        let validAllow: [String: Any] = [
+            "version": 1,
+            "entries": [["ruleId": "web-raw-hex", "path": "src/legacy.css", "reason": "Legacy chart palette"]],
+        ]
+        #expect(SchemaValidator.validateAllowlistSpec(validAllow).isOK)
+        let invalidAllow: [String: Any] = ["version": 1, "entries": [["ruleId": "web-raw-hex", "path": "", "reason": ""]]]
+        #expect(!SchemaValidator.validateAllowlistSpec(invalidAllow).isOK)
+    }
+
+    @Test("legacy cloudflared/lan/swiftail transports decode as .local; hub round-trips")
+    func legacyTransportDecode() throws {
+        for legacy in ["cloudflared", "lan", "swiftail", "local"] {
+            let decoded = try DWJSON.decode(ReviewTransport.self, from: Data("\"\(legacy)\"".utf8))
+            #expect(decoded == .local)
+        }
+        #expect(try DWJSON.decode(ReviewTransport.self, from: Data("\"hub\"".utf8)) == .hub)
+        #expect(throws: (any Error).self) { try DWJSON.decode(ReviewTransport.self, from: Data("\"carrier-pigeon\"".utf8)) }
+
+        let legacyStatus = """
+        {"version":1,"status":"pending","round":2,"projectSlug":"harmonic-field","transport":"cloudflared",
+         "startedAt":"2026-12-07T00:00:00.000Z","expiresAt":null,"closedAt":null,"drafts":[],"remotedebug":null,"lastEvent":null}
+        """
+        let snap = try DWJSON.decode(ReviewStatusSnapshot.self, from: Data(legacyStatus.utf8))
+        #expect(snap.transport == .local)
+        #expect(snap.round == 2)
+        let reencoded = try jsonObject(DWJSON.prettyString(snap))
+        #expect(reencoded["transport"] as? String == "local")
+        #expect(reencoded["closedAt"] is NSNull)
+        #expect(reencoded["lastEvent"] is NSNull)
+    }
+
+    @Test("Hub catalog entry carries cliBinPath and tolerates older entries without it")
+    func persistedEntryCodable() throws {
+        let entry = PersistedHubProjectEntry(
+            projectId: "p_0123456789ab", projectName: "X", projectSlug: "x", projectDir: "/tmp/x", round: 1,
+            status: .pending, draftCount: 0, updatedAt: "2026-12-07T00:00:00.000Z", cliBinPath: "/usr/local/bin/design-workbench")
+        let obj = try jsonObject(DWJSON.prettyString(entry))
+        #expect(obj["cliBinPath"] as? String == "/usr/local/bin/design-workbench")
+        let old = #"{"projectId":"p_1","projectName":"Y","projectSlug":"y","projectDir":"/y","round":3,"status":"held","draftCount":2,"updatedAt":"t"}"#
+        let decoded = try DWJSON.decode(PersistedHubProjectEntry.self, from: Data(old.utf8))
+        #expect(decoded.cliBinPath == nil)
+        #expect(decoded.status == .held)
+    }
+
+    @Test("JS parity helpers: cleanNumber, jsRound, deterministic encoder")
+    func parityHelpers() throws {
+        #expect(cleanNumber(14) == "14")
+        #expect(cleanNumber(1.2) == "1.2")
+        #expect(cleanNumber(-0.5) == "-0.5")
+        #expect(jsRound(2.5) == 3)
+        #expect(jsRound(-2.5) == -2)
+        let text = try DWJSON.prettyString(["b": "x/y", "a": "1"])
+        #expect(text == "{\n  \"a\" : \"1\",\n  \"b\" : \"x/y\"\n}\n")
+    }
+
+    @Test("starter session is valid and uses a slugified folder name")
+    func starterSession() throws {
+        let starter = ExampleSessionFixture.buildStarterSession(projectDir: "/tmp/My Cool App!!")
+        #expect(starter.project.slug == "my-cool-app")
+        #expect(starter.project.name == "My Cool App!!")
+        #expect(starter.candidates.count == 2)
+        #expect(SchemaValidator.validate(starter).isOK)
+        #expect(ExampleSessionFixture.toSlug("한글만") == "my-product")
+    }
+}
