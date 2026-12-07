@@ -11,6 +11,8 @@ import { resolveMountedDrafts } from "../studio/drafts.js";
 import { truncateUtf8Bytes } from "../studio/remotedebug.js";
 import {
   extractCloudflaredUrl,
+  extractSwiftailUrl,
+  parseSwiftailBridgeLine,
   startReviewService,
 } from "../studio/review-service.js";
 import { startStudioServer } from "../studio/server.js";
@@ -439,6 +441,28 @@ process.exit(1);
     });
     assert.equal(proxied.status, 403);
 
+    const proxiedTailscale = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${submitted.callback_token}`,
+        "Tailscale-User-Login": "owner@example.com",
+      },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(proxiedTailscale.status, 403);
+
+    const proxiedProto = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${submitted.callback_token}`,
+        "X-Forwarded-Proto": "https",
+      },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(proxiedProto.status, 403);
+
     // 2. Callback decision = revise -> writes feedback.json & updates status
     const chosenId = submitted.option_groups[0]!.options[1]!.id;
     const reviseRes = await fetch(submitted.callback_url, {
@@ -637,5 +661,139 @@ test("CLI review --transport local --draft --wait --json exits cleanly with vali
     assert.equal(result.outcome.source, "studio");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("swiftail parser + mocked swiftail bridge adapter lifecycle", async () => {
+  assert.equal(
+    extractSwiftailUrl("ready at https://dw-mac.tail0001.ts.net/path"),
+    "https://dw-mac.tail0001.ts.net",
+  );
+  assert.deepEqual(
+    parseSwiftailBridgeLine(
+      JSON.stringify({
+        event: "needs_login",
+        loginUrl: "https://login.tailscale.com/a/example",
+      }),
+    ),
+    { event: "needs_login", loginUrl: "https://login.tailscale.com/a/example" },
+  );
+  assert.deepEqual(
+    parseSwiftailBridgeLine(
+      JSON.stringify({
+        event: "waiting_certificate",
+        domain: "dw-mac.tail0001.ts.net",
+      }),
+    ),
+    { event: "waiting_certificate", domain: "dw-mac.tail0001.ts.net" },
+  );
+  assert.deepEqual(
+    parseSwiftailBridgeLine(
+      JSON.stringify({
+        event: "ready",
+        url: "https://dw-mac.tail0001.ts.net/",
+        owner: "owner@example.com",
+      }),
+    ),
+    {
+      event: "ready",
+      url: "https://dw-mac.tail0001.ts.net",
+      owner: "owner@example.com",
+    },
+  );
+
+  const dir = initTempProject("dw-sw-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-sw-"));
+  const pidFile = path.join(mockBinDir, "sw.pid");
+  const argsFile = path.join(mockBinDir, "sw.args.json");
+  const mockSw = path.join(mockBinDir, "design-workbench-swiftail");
+
+  fs.writeFileSync(
+    mockSw,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(1)));
+console.log(JSON.stringify({ event: "needs_login", loginUrl: "https://login.tailscale.com/a/mock" }));
+setTimeout(() => {
+  console.log(JSON.stringify({ event: "waiting_certificate", domain: "custom-dw.tail0001.ts.net" }));
+}, 25);
+setTimeout(() => {
+  console.log(JSON.stringify({ event: "ready", url: "https://custom-dw.tail0001.ts.net", owner: "owner@example.com" }));
+}, 50);
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const seenEvents: string[] = [];
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "auto",
+      swiftailBin: mockSw,
+      swiftailHostname: "custom-dw",
+      swiftailTimeoutMs: 5000,
+      onSwiftailEvent: (ev) => seenEvents.push(ev.event),
+    });
+
+    assert.equal(service.transport, "swiftail");
+    assert.ok(
+      service.remoteUrl.startsWith("https://custom-dw.tail0001.ts.net/?t="),
+    );
+    assert.deepEqual(seenEvents, [
+      "needs_login",
+      "waiting_certificate",
+      "ready",
+    ]);
+
+    const passedArgs = JSON.parse(fs.readFileSync(argsFile, "utf8")) as string[];
+    assert.deepEqual(passedArgs, [
+      "--upstream",
+      `http://127.0.0.1:${service.port}`,
+      "--hostname",
+      "custom-dw",
+    ]);
+
+    const statusRes = await fetch(
+      `http://127.0.0.1:${service.port}/api/review/status`,
+      { headers: { "X-Review-Token": service.authToken } },
+    );
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      transport: string;
+      swiftail: { url?: string; owner?: string } | null;
+    };
+    assert.equal(statusJson.transport, "swiftail");
+    assert.equal(statusJson.swiftail?.owner, "owner@example.com");
+
+    const persisted = fs.readFileSync(
+      path.join(dir, ".design-env", "review-session.json"),
+      "utf8",
+    );
+    assert.equal(persisted.includes(service.authToken), false);
+
+    const swPid = Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
+    await service.close();
+    service = null;
+
+    await new Promise((r) => setTimeout(r, 80));
+    let alive = true;
+    try {
+      process.kill(swPid, 0);
+    } catch {
+      alive = false;
+    }
+    assert.equal(alive, false, "swiftail helper should be terminated on close()");
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
   }
 });

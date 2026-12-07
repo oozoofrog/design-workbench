@@ -22,8 +22,8 @@ function printHelp(): void {
 
 Usage:
   design-workbench init [--project <dir>] [--example]
-  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport cloudflared|lan|local|auto] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-  design-workbench review [--project <dir>] [--draft <paths...>] [--transport cloudflared|lan|local|auto] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
+  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -258,6 +258,7 @@ function parseTransportFlag(args: string[]): ReviewTransportOption {
   }
   if (
     raw === "auto" ||
+    raw === "swiftail" ||
     raw === "cloudflared" ||
     raw === "lan" ||
     raw === "local"
@@ -265,7 +266,7 @@ function parseTransportFlag(args: string[]): ReviewTransportOption {
     return raw;
   }
   throw new Error(
-    `Invalid --transport "${raw}" (expected cloudflared|lan|local|auto)`,
+    `Invalid --transport "${raw}" (expected swiftail|cloudflared|lan|local|auto)`,
   );
 }
 
@@ -301,6 +302,9 @@ function formatReviewSummary(
       ),
     );
   }
+  if (handle.swiftail?.owner) {
+    lines.push(`Swiftail Owner: ${handle.swiftail.owner}`);
+  }
   if (handle.remotedebug) {
     lines.push(
       `RemoteDebug Review ID: ${handle.remotedebug.reviewId}`,
@@ -323,6 +327,7 @@ async function runReviewCommand(
   const transport = parseTransportFlag(args);
   const drafts = parseMultiFlag(args, "--draft");
   const token = parseFlag(args, "--token");
+  const swiftailHostname = parseFlag(args, "--swiftail-hostname");
   const remotedebug = args.includes("--remotedebug");
   const rdProject = parseFlag(args, "--rd-project");
   const waitMode = args.includes("--wait");
@@ -338,6 +343,20 @@ async function runReviewCommand(
     transport,
     drafts,
     token,
+    swiftailHostname,
+    onSwiftailEvent: (ev) => {
+      if (ev.event === "needs_login") {
+        console.error(`[swiftail] Login required: ${ev.loginUrl}`);
+      } else if (ev.event === "needs_approval") {
+        console.error(
+          `[swiftail] Waiting for machine approval${ev.message ? `: ${ev.message}` : "..."}`,
+        );
+      } else if (ev.event === "waiting_certificate") {
+        console.error(
+          `[swiftail] Provisioning TLS certificate${ev.domain ? ` for ${ev.domain}` : "..."}`,
+        );
+      }
+    },
     remotedebug,
     rdProject,
   });

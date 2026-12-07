@@ -13,10 +13,18 @@ import {
   type ReviewDecisionOutcome,
   type ReviewStatusSnapshot,
   type ReviewTransport,
+  type SwiftailMeta,
   startStudioServer,
 } from "./server.js";
 
 export type ReviewTransportOption = "auto" | ReviewTransport;
+
+export type SwiftailBridgeEvent =
+  | { event: "needs_login"; loginUrl: string }
+  | { event: "needs_approval"; message?: string }
+  | { event: "waiting_certificate"; domain?: string }
+  | { event: "ready"; url: string; owner?: string }
+  | { event: "error"; message: string };
 
 export interface StartReviewServiceOptions {
   projectDir: string;
@@ -30,6 +38,10 @@ export interface StartReviewServiceOptions {
   rdBin?: string;
   cloudflaredBin?: string;
   tunnelTimeoutMs?: number;
+  swiftailBin?: string;
+  swiftailHostname?: string;
+  swiftailTimeoutMs?: number;
+  onSwiftailEvent?: (event: SwiftailBridgeEvent) => void;
 }
 
 export interface ReviewServiceHandle {
@@ -41,6 +53,7 @@ export interface ReviewServiceHandle {
   expiresAt: string;
   drafts: MountedDraft[];
   remotedebug: RemoteDebugReviewSubmission | null;
+  swiftail: SwiftailMeta | null;
   getStatus: () => ReviewStatusSnapshot;
   waitForDecision: () => Promise<ReviewDecisionOutcome>;
   close: () => Promise<void>;
@@ -48,22 +61,82 @@ export interface ReviewServiceHandle {
 }
 
 const TRY_CLOUDFLARE_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/i;
+const TS_NET_RE = /https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net\b/i;
 
 export function extractCloudflaredUrl(text: string): string | null {
   const match = text.match(TRY_CLOUDFLARE_RE);
   return match ? match[0] : null;
 }
 
-export function resolveCloudflaredBinary(explicitBin?: string): string | null {
-  const candidates = [
-    explicitBin,
-    process.env.CLOUDFLARED_BIN,
-    "/opt/homebrew/bin/cloudflared",
-    "/usr/local/bin/cloudflared",
-  ].filter((c): c is string => typeof c === "string" && c.trim().length > 0);
+export function extractSwiftailUrl(text: string): string | null {
+  const match = text.match(TS_NET_RE);
+  return match ? match[0] : null;
+}
 
+export function parseSwiftailBridgeLine(line: string): SwiftailBridgeEvent | null {
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      switch (parsed.event) {
+        case "needs_login":
+          if (typeof parsed.loginUrl === "string" && parsed.loginUrl.length > 0) {
+            return { event: "needs_login", loginUrl: parsed.loginUrl };
+          }
+          break;
+        case "needs_approval":
+          return {
+            event: "needs_approval",
+            ...(typeof parsed.message === "string"
+              ? { message: parsed.message }
+              : {}),
+          };
+        case "waiting_certificate":
+          return {
+            event: "waiting_certificate",
+            ...(typeof parsed.domain === "string"
+              ? { domain: parsed.domain }
+              : {}),
+          };
+        case "ready":
+          if (typeof parsed.url === "string" && parsed.url.length > 0) {
+            return {
+              event: "ready",
+              url: parsed.url.replace(/\/+$/, ""),
+              ...(typeof parsed.owner === "string" && parsed.owner.length > 0
+                ? { owner: parsed.owner }
+                : {}),
+            };
+          }
+          break;
+        case "error":
+          return {
+            event: "error",
+            message:
+              typeof parsed.message === "string" && parsed.message.length > 0
+                ? parsed.message
+                : "Unknown Swiftail bridge error",
+          };
+      }
+    } catch {
+      // Fall back to plain URL extraction below
+    }
+  }
+
+  const plainUrl = extractSwiftailUrl(trimmed);
+  if (plainUrl) {
+    return { event: "ready", url: plainUrl.replace(/\/+$/, "") };
+  }
+  return null;
+}
+
+function findExecutable(candidates: Array<string | undefined>): string | null {
   for (const bin of candidates) {
-    if (!fs.existsSync(bin)) {
+    if (!bin || !bin.trim() || !fs.existsSync(bin)) {
       continue;
     }
     try {
@@ -74,6 +147,24 @@ export function resolveCloudflaredBinary(explicitBin?: string): string | null {
     }
   }
   return null;
+}
+
+export function resolveCloudflaredBinary(explicitBin?: string): string | null {
+  return findExecutable([
+    explicitBin,
+    process.env.CLOUDFLARED_BIN,
+    "/opt/homebrew/bin/cloudflared",
+    "/usr/local/bin/cloudflared",
+  ]);
+}
+
+export function resolveSwiftailBridgeBinary(explicitBin?: string): string | null {
+  return findExecutable([
+    explicitBin,
+    process.env.SWIFTAIL_BRIDGE_BIN,
+    path.join(os.homedir(), ".local", "bin", "design-workbench-swiftail"),
+    "/usr/local/bin/design-workbench-swiftail",
+  ]);
 }
 
 export function detectLanIpv4(): string | null {
@@ -196,6 +287,114 @@ async function spawnCloudflaredTunnel(
   );
 }
 
+async function spawnSwiftailBridge(
+  bin: string,
+  localOrigin: string,
+  hostname: string,
+  timeoutMs: number,
+  onEvent?: (event: SwiftailBridgeEvent) => void,
+): Promise<{ child: ChildProcess; publicUrl: string; owner?: string }> {
+  const child = spawn(
+    bin,
+    ["--upstream", localOrigin, "--hostname", hostname],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+
+  return await new Promise<{
+    child: ChildProcess;
+    publicUrl: string;
+    owner?: string;
+  }>((resolve, reject) => {
+    let settled = false;
+    let capturedLogs = "";
+    let stdoutBuf = "";
+    let stderrBuf = "";
+
+    const finishReject = (err: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    const finishResolve = (publicUrl: string, owner?: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve({ child, publicUrl, ...(owner ? { owner } : {}) });
+    };
+
+    const handleLine = (line: string) => {
+      const ev = parseSwiftailBridgeLine(line);
+      if (!ev) {
+        return;
+      }
+      onEvent?.(ev);
+      if (ev.event === "ready") {
+        finishResolve(ev.url, ev.owner);
+      } else if (ev.event === "error") {
+        finishReject(new Error(`Swiftail bridge error: ${ev.message}`));
+      }
+    };
+
+    const consume = (chunk: Buffer, isStderr: boolean) => {
+      const text = chunk.toString("utf8");
+      capturedLogs = (capturedLogs + text).slice(-4000);
+      const combined = (isStderr ? stderrBuf : stdoutBuf) + text;
+      const lines = combined.split(/\r?\n/);
+      const tail = lines.pop() ?? "";
+      if (isStderr) {
+        stderrBuf = tail;
+      } else {
+        stdoutBuf = tail;
+      }
+      for (const line of lines) {
+        handleLine(line);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finishReject(
+        new Error(
+          `Timed out waiting ${timeoutMs}ms for Swiftail bridge URL. Logs:\n${capturedLogs}`,
+        ),
+      );
+    }, timeoutMs);
+
+    child.stdout?.on("data", (c: Buffer) => consume(c, false));
+    child.stderr?.on("data", (c: Buffer) => consume(c, true));
+
+    child.once("error", (err) => {
+      finishReject(new Error(`Swiftail bridge spawn failed: ${err.message}`));
+    });
+
+    child.once("exit", (code, signal) => {
+      if (stdoutBuf) {
+        handleLine(stdoutBuf);
+      }
+      if (stderrBuf) {
+        handleLine(stderrBuf);
+      }
+      finishReject(
+        new Error(
+          `Swiftail bridge exited before becoming ready (code=${code}, signal=${signal}). Logs:\n${capturedLogs}`,
+        ),
+      );
+    });
+  });
+}
+
 async function stopChildProcess(child: ChildProcess | null): Promise<void> {
   if (!child || child.killed || child.exitCode !== null) {
     return;
@@ -234,16 +433,28 @@ export async function startReviewService(
   }
 
   const requestedTransport: ReviewTransportOption = options.transport ?? "auto";
+  const swiftailBin = resolveSwiftailBridgeBinary(options.swiftailBin);
   const cloudflaredBin = resolveCloudflaredBinary(options.cloudflaredBin);
   const lanIp = detectLanIpv4();
 
   let transport: ReviewTransport;
   if (requestedTransport === "auto") {
-    transport = cloudflaredBin ? "cloudflared" : lanIp ? "lan" : "local";
+    transport = swiftailBin
+      ? "swiftail"
+      : cloudflaredBin
+        ? "cloudflared"
+        : lanIp
+          ? "lan"
+          : "local";
   } else {
     transport = requestedTransport;
   }
 
+  if (transport === "swiftail" && !swiftailBin) {
+    throw new Error(
+      "Transport 'swiftail' requested, but design-workbench-swiftail companion binary was not found (checked SWIFTAIL_BRIDGE_BIN, ~/.local/bin/design-workbench-swiftail, /usr/local/bin/design-workbench-swiftail). Install the Swiftail companion helper, or use --transport local --remotedebug (delivers via RemoteDebug's Swiftail node) / --transport cloudflared.",
+    );
+  }
   if (transport === "cloudflared" && !cloudflaredBin) {
     throw new Error(
       "Transport 'cloudflared' requested, but cloudflared binary was not found. Install cloudflared or use --transport lan / --transport local.",
@@ -318,7 +529,29 @@ export async function startReviewService(
     const localUrl = `${localOrigin}/?t=${encodeURIComponent(authToken)}`;
 
     let remoteBaseUrl = localOrigin;
-    if (transport === "cloudflared" && cloudflaredBin) {
+    let swiftailMeta: SwiftailMeta | null = null;
+
+    if (transport === "swiftail" && swiftailBin) {
+      const sw = await spawnSwiftailBridge(
+        swiftailBin,
+        localOrigin,
+        options.swiftailHostname ?? "design-workbench-mac",
+        options.swiftailTimeoutMs ?? 60_000,
+        options.onSwiftailEvent,
+      );
+      tunnelChild = sw.child;
+      remoteBaseUrl = sw.publicUrl;
+      swiftailMeta = {
+        url: sw.publicUrl,
+        ...(sw.owner ? { owner: sw.owner } : {}),
+      };
+      serverHandle.setSwiftailMeta(swiftailMeta);
+      tunnelChild.once("exit", () => {
+        if (!closed) {
+          tunnelChild = null;
+        }
+      });
+    } else if (transport === "cloudflared" && cloudflaredBin) {
       const tun = await spawnCloudflaredTunnel(
         cloudflaredBin,
         localOrigin,
@@ -328,7 +561,6 @@ export async function startReviewService(
       remoteBaseUrl = tun.publicUrl;
       tunnelChild.once("exit", () => {
         if (!closed) {
-          // If tunnel drops unexpectedly while waiting, surface expiry/close only if not settled
           tunnelChild = null;
         }
       });
@@ -384,6 +616,7 @@ export async function startReviewService(
         url: `${remoteBaseUrl}/drafts/${encodeURIComponent(d.id)}`,
         ...(d.candidateId ? { candidateId: d.candidateId } : {}),
       })),
+      ...(swiftailMeta ? { swiftail: swiftailMeta } : {}),
       ...(remotedebug
         ? {
             reviewId: remotedebug.reviewId,
@@ -414,6 +647,7 @@ export async function startReviewService(
       expiresAt,
       drafts: serverHandle.drafts,
       remotedebug,
+      swiftail: swiftailMeta,
       getStatus: serverHandle.getStatus,
       waitForDecision: () => decisionPromise,
       close: closeAll,

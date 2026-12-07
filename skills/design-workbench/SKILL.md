@@ -33,9 +33,10 @@ Use this skill when starting UI/3D design from scratch or unifying an existing p
    design-workbench studio --project <dir> [--draft docs/design/draft.html]
 
    # Remote tokenized HTTPS tunnel + optional RemoteDebug Review Inbox bridge
-   design-workbench review --project <dir> [--draft docs/design/draft.html] [--transport cloudflared|lan|local|auto] [--remotedebug] [--rd-project <name|path>] [--ttl 120] [--wait] [--json]
+   design-workbench review --project <dir> [--draft docs/design/draft.html] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--remotedebug] [--rd-project <name|path>] [--ttl 120] [--wait] [--json]
    ```
    - `session.drafts` (optional array of `{ id, label, path, candidateId?, entryPoint? }`) or repeatable `--draft <path>` mounts project-local HTML/bundle prototypes at `/drafts/<id>` as a Draft Prototype tab inside Studio. Paths escaping `projectDir` are rejected.
+   - Transport priority for `auto`: `swiftail` (if `SWIFTAIL_BRIDGE_BIN` / `~/.local/bin/design-workbench-swiftail` is installed) → `cloudflared` → `lan` → `local`. Note that `--transport local --remotedebug` already delivers offline drafts over RemoteDebug's existing Swiftail node without opening a public tunnel.
    - External transports enforce a 32-byte capability token (`?t=<token>` sets an `HttpOnly; SameSite=Lax` cookie and redirects to a clean URL) and `Cache-Control: no-store`.
    - With `--remotedebug`, `design-workbench review` submits the remote link, draft media, and candidate `option_groups` to RemoteDebug Review Inbox and receives `approve` / `revise` / `hold` callbacks locally on `POST /api/remotedebug-callback`.
 2. Walk the user through comparing the live specimens (and mounted Draft Prototype) side by side (Web + Apple Native schematic + interactive 3D stage), adjusting the plain-language dials (정보 밀도, 온도감, 경계 선명도, 모서리 촉감, 움직임, plus 3D 조명/재질/카메라/모션 예산), tagging rejected patterns ("이런 건 빼주세요"), and adding plain notes.

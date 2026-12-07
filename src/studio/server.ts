@@ -26,7 +26,12 @@ export type ReviewStatus =
   | "held"
   | "expired";
 
-export type ReviewTransport = "cloudflared" | "lan" | "local";
+export type ReviewTransport = "swiftail" | "cloudflared" | "lan" | "local";
+
+export interface SwiftailMeta {
+  url?: string;
+  owner?: string;
+}
 
 export interface ReviewDecisionOutcome {
   status: "feedback_received" | "finalized" | "held" | "expired";
@@ -62,6 +67,7 @@ export interface ReviewStatusSnapshot {
     candidateId?: string;
   }>;
   remotedebug: RemoteDebugMeta | null;
+  swiftail: SwiftailMeta | null;
   lastEvent: ReviewDecisionOutcome | null;
 }
 
@@ -76,6 +82,7 @@ export interface StudioServerOptions {
   expiresAt?: string;
   transport?: ReviewTransport;
   remotedebugMeta?: RemoteDebugMeta | null;
+  swiftailMeta?: SwiftailMeta | null;
   persistReviewSession?: boolean;
   onDecision?: (outcome: ReviewDecisionOutcome) => void;
 }
@@ -89,6 +96,7 @@ export interface StudioServerHandle {
   drafts: MountedDraft[];
   getStatus: () => ReviewStatusSnapshot;
   setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => void;
+  setSwiftailMeta: (meta: SwiftailMeta | null) => void;
   markExpired: () => void;
   close: () => Promise<void>;
 }
@@ -154,8 +162,11 @@ function isLocalLoopbackSocket(req: http.IncomingMessage): boolean {
   const hasProxyHeaders =
     req.headers["cf-connecting-ip"] !== undefined ||
     req.headers["x-forwarded-for"] !== undefined ||
+    req.headers["x-forwarded-proto"] !== undefined ||
+    req.headers["x-forwarded-host"] !== undefined ||
     req.headers["x-real-ip"] !== undefined ||
-    req.headers["forwarded"] !== undefined;
+    req.headers["forwarded"] !== undefined ||
+    req.headers["tailscale-user-login"] !== undefined;
   if (hasProxyHeaders) {
     return false;
   }
@@ -414,11 +425,15 @@ export async function startStudioServer(
       ...(d.candidateId ? { candidateId: d.candidateId } : {}),
     })),
     remotedebug: options.remotedebugMeta ?? null,
+    swiftail: options.swiftailMeta ?? null,
     lastEvent: null,
   };
 
   const shouldPersistStatus = Boolean(
-    options.persistReviewSession || authEnabled || options.remotedebugMeta,
+    options.persistReviewSession ||
+      authEnabled ||
+      options.remotedebugMeta ||
+      options.swiftailMeta,
   );
 
   const persistStatus = () => {
@@ -943,6 +958,10 @@ export async function startStudioServer(
     getStatus: () => structuredClone(statusSnapshot),
     setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => {
       statusSnapshot.remotedebug = meta;
+      persistStatus();
+    },
+    setSwiftailMeta: (meta: SwiftailMeta | null) => {
+      statusSnapshot.swiftail = meta;
       persistStatus();
     },
     markExpired: () => {
