@@ -1,0 +1,10 @@
+{
+  "name": "design-workbench",
+  "version": "0.1.0",
+  "description": "Co-design skill and local interactive studio for non-designer builders to converge on non-slop, service-specific Web, Apple Native, and 3D design environments.",
+  "author": {
+    "name": "oozoofrog",
+    "url": "https://github.com/oozoofrog"
+  },
+  "skills": "./skills"
+}
