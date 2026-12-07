@@ -1301,3 +1301,86 @@ setInterval(() => {}, 1000);
     fs.rmSync(mockBinDir, { recursive: true, force: true });
   }
 });
+
+test("cloudflared quick tunnel retries transient HTTP 429 Tunnelstore errors and succeeds", async () => {
+  const dir = initTempProject("dw-cf-retry-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-cf-retry-"));
+  const counterFile = path.join(mockBinDir, "attempts.txt");
+  const mockCfTransient = path.join(mockBinDir, "cloudflared");
+
+  fs.writeFileSync(
+    mockCfTransient,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const file = ${JSON.stringify(counterFile)};
+const count = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8").trim()) + 1 : 1;
+fs.writeFileSync(file, String(count), "utf8");
+if (count === 1) {
+  console.error("ERR failed to request quick Tunnel: quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed");
+  process.exit(1);
+}
+console.error("INF |  https://retry-recovered.trycloudflare.com  |");
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const warnings: string[] = [];
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "cloudflared",
+      cloudflaredBin: mockCfTransient,
+      tunnelTimeoutMs: 5000,
+      cloudflaredRetryDelayMs: 40,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    assert.equal(service.transport, "cloudflared");
+    assert.ok(
+      service.remoteUrl.startsWith("https://retry-recovered.trycloudflare.com/?t="),
+    );
+    assert.equal(fs.readFileSync(counterFile, "utf8").trim(), "2");
+    assert.ok(warnings.some((w) => w.includes("[cloudflared]")));
+
+    const nonTransientCounterFile = path.join(mockBinDir, "non-transient-attempts.txt");
+    const mockCfFatal = path.join(mockBinDir, "cloudflared-fatal");
+    fs.writeFileSync(
+      mockCfFatal,
+      `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const file = ${JSON.stringify(nonTransientCounterFile)};
+const count = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8").trim()) + 1 : 1;
+fs.writeFileSync(file, String(count), "utf8");
+console.error("ERR unknown flag --bad");
+process.exit(1);
+' -- "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    await assert.rejects(
+      () =>
+        startReviewService({
+          projectDir: dir,
+          transport: "cloudflared",
+          cloudflaredBin: mockCfFatal,
+          tunnelTimeoutMs: 5000,
+          cloudflaredRetryDelayMs: 40,
+        }),
+      /ERR unknown flag --bad/,
+    );
+    assert.equal(fs.readFileSync(nonTransientCounterFile, "utf8").trim(), "1");
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});

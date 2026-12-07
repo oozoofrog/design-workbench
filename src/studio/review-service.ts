@@ -43,6 +43,8 @@ export interface StartReviewServiceOptions {
   rdBin?: string;
   cloudflaredBin?: string;
   tunnelTimeoutMs?: number;
+  cloudflaredMaxRetries?: number;
+  cloudflaredRetryDelayMs?: number;
   swiftailBin?: string;
   swiftailHostname?: string;
   swiftailTimeoutMs?: number;
@@ -220,7 +222,13 @@ function loadValidatedSession(absProject: string) {
   return check.value;
 }
 
-async function spawnCloudflaredTunnel(
+function isTransientCloudflaredError(message: string): boolean {
+  return /\bstatus\s*(?:429|5\d\d)\b|Tunnelstore request failed|Too Many Requests|rate[- ]limit/i.test(
+    message,
+  );
+}
+
+async function spawnCloudflaredTunnelOnce(
   bin: string,
   localOrigin: string,
   timeoutMs: number,
@@ -294,6 +302,40 @@ async function spawnCloudflaredTunnel(
       });
     },
   );
+}
+
+async function spawnCloudflaredTunnel(
+  bin: string,
+  localOrigin: string,
+  timeoutMs: number,
+  retryOpts?: {
+    maxRetries?: number;
+    retryDelayMs?: number;
+    onWarning?: (message: string) => void;
+  },
+): Promise<{ child: ChildProcess; publicUrl: string }> {
+  const maxRetries = Math.max(0, retryOpts?.maxRetries ?? 2);
+  const retryDelayMs = Math.max(10, retryOpts?.retryDelayMs ?? 1200);
+  const totalAttempts = maxRetries + 1;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await spawnCloudflaredTunnelOnce(bin, localOrigin, timeoutMs);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt < maxRetries && isTransientCloudflaredError(message)) {
+        const delayMs = retryDelayMs * (attempt + 1);
+        retryOpts?.onWarning?.(
+          `[cloudflared] Quick tunnel provisioning hit transient error (attempt ${attempt + 1}/${totalAttempts}); retrying in ${delayMs}ms...`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw new Error("cloudflared tunnel retries exhausted");
 }
 
 class SwiftailLoginRequiredError extends Error {
@@ -616,6 +658,11 @@ export async function startReviewService(
             cloudflaredBin,
             localOrigin,
             options.tunnelTimeoutMs ?? 15_000,
+            {
+              maxRetries: options.cloudflaredMaxRetries,
+              retryDelayMs: options.cloudflaredRetryDelayMs,
+              onWarning: options.onWarning,
+            },
           );
           tunnelChild = tun.child;
           remoteBaseUrl = tun.publicUrl;
@@ -633,6 +680,11 @@ export async function startReviewService(
         cloudflaredBin,
         localOrigin,
         options.tunnelTimeoutMs ?? 15_000,
+        {
+          maxRetries: options.cloudflaredMaxRetries,
+          retryDelayMs: options.cloudflaredRetryDelayMs,
+          onWarning: options.onWarning,
+        },
       );
       tunnelChild = tun.child;
       remoteBaseUrl = tun.publicUrl;
