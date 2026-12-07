@@ -66,18 +66,20 @@ See [SKILL.md](skills/design-workbench/SKILL.md) for the full facilitator protoc
 
 ```sh
 design-workbench init [--project <dir>] [--example]
-design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
+design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--wait] [--json]
+design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--wait] [--json] [--open]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
 ```
 
-### Remote Design Draft Review (`review`)
+### Remote Design Draft Review (`review`) & Native Studio App
 
 - **Draft mounting (`--draft` / `session.drafts`)**: Mounts project-local HTML prototypes or static bundle folders at `/drafts/<id>` inside a responsive Studio Draft tab (with iPad/mobile viewport presets and a full-screen link). Paths and symlinks escaping `--project` are rejected.
 - **Capability token auth**: Remote transports (`swiftail`, `cloudflared`, `lan`, or `review`) require a 32-byte capability token (`?t=<token>` sets an `HttpOnly; SameSite=Lax` cookie and redirects to a clean URL; API calls also accept `Authorization: Bearer` or `X-Review-Token`).
-- **Pluggable Swiftail helper contract (`--transport swiftail`)**: Spawns `SWIFTAIL_BRIDGE_BIN` (or `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>`) and consumes JSONL status lines (`needs_login`, `needs_approval`, `waiting_certificate`, `ready` with `https://<host>.tail0001.ts.net`, `error`) to serve tailnet-private HTTPS without public internet exposure.
+- **Real-time SSE sync & Native Studio App (`Apps/DesignWorkbenchStudio`)**: `GET /api/events` (SSE) and `POST /api/live-state` synchronize candidate selection, 2D/3D dials, rejected patterns, notes, and `.design-env` / mounted draft file edits live between Web Studio and the universal SwiftUI **Design Studio** app for iPadOS, iOS, and macOS (with Keychain token storage, interactive 3D SceneKit viewport, WKWebView draft preview, and iOS QR scanner).
+- **Deep-link handoff (`--push-app-link`)**: Emits `design-workbench://connect?url=<encoded-remote-url>` in JSON/CLI output and pushes the link via `rd link` so mobile reviewers open the tokenized review directly in Design Studio.
+- **Swiftail macOS helper (`Packages/DesignWorkbenchSwiftail`)**: `--transport swiftail` spawns `SWIFTAIL_BRIDGE_BIN` (or `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>`) and consumes JSONL status lines (`needs_login`, `needs_approval`, `waiting_certificate`, `ready` with `https://<host>.tail0001.ts.net`, `error`) to serve tailnet-private HTTPS without public internet exposure, enforcing owner-verified `whoIs` admission and unbuffered SSE streaming.
 - **RemoteDebug bridge (`--remotedebug`)**: Submits the tokenized `review_url`, draft media, and candidate `option_groups` via `rd review`, and maps `approve` / `revise` / `hold` callbacks on local-only `POST /api/remotedebug-callback` directly to `.design-env/decisions.json` (+ compile) or `.design-env/feedback.json`.
 
 ### Compiled Design Environment

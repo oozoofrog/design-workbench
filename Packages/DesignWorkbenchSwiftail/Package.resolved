@@ -1,0 +1,15 @@
+{
+  "originHash" : "51ec257aa63e90203cb6cff445ebf1f59002ff6a1e2b8a8a44fba282124dae63",
+  "pins" : [
+    {
+      "identity" : "swiftail",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/oozoofrog/Swiftail.git",
+      "state" : {
+        "revision" : "5493e29ccafd7cafc732c07ed1e45cc6c6805e47",
+        "version" : "0.1.3"
+      }
+    }
+  ],
+  "version" : 3
+}

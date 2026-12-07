@@ -6,6 +6,8 @@ import path from "node:path";
 import { compileDesignEnvironment } from "../compiler/compile.js";
 import {
   type DecisionsSpec,
+  type Dial3DSettings,
+  type DialSettings,
   type FeedbackSpec,
   type SessionSpec,
   validateDecisionsSpec,
@@ -48,6 +50,18 @@ export interface RemoteDebugMeta {
   reviewId?: string;
   itemId?: string;
   project?: string;
+}
+
+export interface StudioLiveState {
+  revision: number;
+  updatedAt: string;
+  selectedCandidateId: string;
+  dials: DialSettings;
+  dials3D?: Dial3DSettings;
+  rejectedPatterns: string[];
+  notes: string;
+  activeDraftId?: string;
+  clientId?: string;
 }
 
 export interface ReviewStatusSnapshot {
@@ -436,6 +450,60 @@ export async function startStudioServer(
       options.swiftailMeta,
   );
 
+  const initialFeedback = loadOptionalFeedback(absProject);
+  const initialCandidate =
+    (initialFeedback &&
+      initialSession.candidates.find(
+        (c) => c.id === initialFeedback.selectedCandidateId,
+      )) ??
+    initialSession.candidates[0]!;
+
+  let liveState: StudioLiveState = {
+    revision: 1,
+    updatedAt: startedAt,
+    selectedCandidateId: initialCandidate.id,
+    dials: initialFeedback?.dials
+      ? { ...initialFeedback.dials }
+      : { ...initialCandidate.defaultDials },
+    ...(initialFeedback?.dials3D
+      ? { dials3D: { ...initialFeedback.dials3D } }
+      : initialCandidate.default3D
+        ? { dials3D: { ...initialCandidate.default3D } }
+        : {}),
+    rejectedPatterns: Array.isArray(initialFeedback?.rejectedPatterns)
+      ? [...initialFeedback.rejectedPatterns]
+      : [],
+    notes: initialFeedback?.notes ?? "",
+    ...(mountedDrafts[0] ? { activeDraftId: mountedDrafts[0].id } : {}),
+  };
+
+  const sseClients = new Set<http.ServerResponse>();
+
+  const broadcastSse = (eventName: string, payload: unknown) => {
+    if (sseClients.size === 0) {
+      return;
+    }
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const sseKeepalive = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(": keepalive\n\n");
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 15_000);
+  sseKeepalive.unref();
+
   const persistStatus = () => {
     if (!shouldPersistStatus) {
       return;
@@ -457,10 +525,144 @@ export async function startStudioServer(
     statusSnapshot.status = outcome.status;
     statusSnapshot.lastEvent = outcome;
     persistStatus();
+    broadcastSse("decision", {
+      reviewStatus: statusSnapshot,
+      outcome,
+      liveState,
+    });
     options.onDecision?.(outcome);
   };
 
   persistStatus();
+
+  const watchers: fs.FSWatcher[] = [];
+  const debounceTimers = new Map<string, NodeJS.Timeout>();
+  let draftWatchers: fs.FSWatcher[] = [];
+
+  const scheduleDebounced = (key: string, fn: () => void) => {
+    const existing = debounceTimers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      debounceTimers.delete(key);
+      fn();
+    }, 120);
+    timer.unref();
+    debounceTimers.set(key, timer);
+  };
+
+  const syncDraftWatchers = (draftsToWatch: MountedDraft[]) => {
+    for (const w of draftWatchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    draftWatchers = [];
+
+    const byDir = new Map<string, MountedDraft[]>();
+    for (const d of draftsToWatch) {
+      const targetDir = d.isDirectory ? d.absPath : path.dirname(d.absPath);
+      const list = byDir.get(targetDir) ?? [];
+      list.push(d);
+      byDir.set(targetDir, list);
+    }
+
+    for (const [watchDir, dirDrafts] of byDir.entries()) {
+      try {
+        const watcher = fs.watch(watchDir, (_eventType, filename) => {
+          const changedName = filename ? filename.toString() : "";
+          for (const d of dirDrafts) {
+            if (d.isDirectory || !changedName || changedName === path.basename(d.absPath)) {
+              scheduleDebounced(`draft:${d.id}`, () => {
+                broadcastSse("draft_updated", {
+                  draftId: d.id,
+                  updatedAt: new Date().toISOString(),
+                });
+              });
+            }
+          }
+        });
+        watcher.on("error", () => {
+          // ignore watcher errors
+        });
+        draftWatchers.push(watcher);
+      } catch {
+        // non-fatal if directory cannot be watched
+      }
+    }
+  };
+
+  syncDraftWatchers(mountedDrafts);
+
+  try {
+    const envDir = path.join(absProject, ".design-env");
+    if (fs.existsSync(envDir)) {
+      const envWatcher = fs.watch(envDir, (_eventType, filename) => {
+        const name = filename ? filename.toString() : "";
+        if (name && name !== "session.json" && name !== "feedback.json") {
+          return;
+        }
+        scheduleDebounced("env-session", () => {
+          try {
+            const nextSession = loadSession(absProject);
+            const nextFeedback = loadOptionalFeedback(absProject);
+            const nextDrafts = resolveMountedDrafts(
+              absProject,
+              nextSession.drafts,
+              options.drafts,
+            );
+            statusSnapshot.round = nextSession.round;
+            statusSnapshot.drafts = nextDrafts.map((d) => ({
+              id: d.id,
+              label: d.label,
+              relativePath: d.relativePath,
+              url: `/drafts/${encodeURIComponent(d.id)}`,
+              ...(d.candidateId ? { candidateId: d.candidateId } : {}),
+            }));
+
+            const candStillExists = nextSession.candidates.some(
+              (c) => c.id === liveState.selectedCandidateId,
+            );
+            if (!candStillExists) {
+              const fallbackCand = nextSession.candidates[0]!;
+              liveState = {
+                ...liveState,
+                selectedCandidateId: fallbackCand.id,
+                dials: { ...fallbackCand.defaultDials },
+                ...(fallbackCand.default3D
+                  ? { dials3D: { ...fallbackCand.default3D } }
+                  : {}),
+              };
+            }
+            liveState = {
+              ...liveState,
+              revision: liveState.revision + 1,
+              updatedAt: new Date().toISOString(),
+            };
+            syncDraftWatchers(nextDrafts);
+            broadcastSse("session_updated", {
+              session: nextSession,
+              feedback: nextFeedback,
+              drafts: statusSnapshot.drafts,
+              reviewStatus: statusSnapshot,
+              liveState,
+            });
+          } catch {
+            // ignore transient invalid JSON mid-write
+          }
+        });
+      });
+      envWatcher.on("error", () => {
+        // ignore watcher errors
+      });
+      watchers.push(envWatcher);
+    }
+  } catch {
+    // non-fatal
+  }
 
   const html = renderStudioHtml();
 
@@ -764,6 +966,110 @@ export async function startStudioServer(
         return;
       }
 
+      if (method === "GET" && urlPath === "/api/events") {
+        const session = loadSession(absProject);
+        const feedback = loadOptionalFeedback(absProject);
+        const currentDrafts = resolveMountedDrafts(
+          absProject,
+          session.drafts,
+          options.drafts,
+        );
+        const draftList = currentDrafts.map((d) => ({
+          id: d.id,
+          label: d.label,
+          url: `/drafts/${encodeURIComponent(d.id)}`,
+          relativePath: d.relativePath,
+          ...(d.candidateId ? { candidateId: d.candidateId } : {}),
+        }));
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/event-stream; charset=utf-8",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.flushHeaders?.();
+        const snapshotPayload = {
+          session,
+          feedback,
+          drafts: draftList,
+          reviewStatus: statusSnapshot,
+          liveState,
+        };
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshotPayload)}\n\n`);
+        sseClients.add(res);
+        req.on("close", () => {
+          sseClients.delete(res);
+        });
+        res.on("error", () => {
+          sseClients.delete(res);
+        });
+        return;
+      }
+
+      if (method === "GET" && urlPath === "/api/live-state") {
+        sendJson(res, 200, { ok: true, liveState });
+        return;
+      }
+
+      if (method === "POST" && urlPath === "/api/live-state") {
+        const session = loadSession(absProject);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const at = new Date().toISOString();
+        const checkCandidate: unknown = {
+          version: 1,
+          round: session.round,
+          timestamp: at,
+          selectedCandidateId: body.selectedCandidateId,
+          dials: body.dials,
+          dials3D: body.dials3D,
+          rejectedPatterns: Array.isArray(body.rejectedPatterns)
+            ? body.rejectedPatterns
+            : [],
+          notes: typeof body.notes === "string" ? body.notes : "",
+        };
+
+        const check = validateFeedbackSpec(checkCandidate);
+        if (!check.ok) {
+          sendJson(res, 400, { error: check.errors.join("; ") });
+          return;
+        }
+        const exists = session.candidates.some(
+          (c) => c.id === check.value.selectedCandidateId,
+        );
+        if (!exists) {
+          sendJson(res, 400, {
+            error: `Unknown selectedCandidateId "${check.value.selectedCandidateId}"`,
+          });
+          return;
+        }
+
+        const activeDraftId =
+          typeof body.activeDraftId === "string" &&
+          body.activeDraftId.trim().length > 0
+            ? body.activeDraftId.trim()
+            : undefined;
+        const clientId =
+          typeof body.clientId === "string" && body.clientId.trim().length > 0
+            ? body.clientId.trim()
+            : undefined;
+
+        liveState = {
+          revision: liveState.revision + 1,
+          updatedAt: at,
+          selectedCandidateId: check.value.selectedCandidateId,
+          dials: check.value.dials,
+          ...(check.value.dials3D ? { dials3D: check.value.dials3D } : {}),
+          rejectedPatterns: check.value.rejectedPatterns,
+          notes: check.value.notes,
+          ...(activeDraftId ? { activeDraftId } : {}),
+          ...(clientId ? { clientId } : {}),
+        };
+
+        broadcastSse("live_state", { liveState });
+        sendJson(res, 200, { ok: true, liveState });
+        return;
+      }
+
       // 6. Session read
       if (method === "GET" && urlPath === "/api/session") {
         const session = loadSession(absProject);
@@ -784,6 +1090,7 @@ export async function startStudioServer(
             ...(d.candidateId ? { candidateId: d.candidateId } : {}),
           })),
           reviewStatus: statusSnapshot,
+          liveState,
         });
         return;
       }
@@ -833,6 +1140,18 @@ export async function startStudioServer(
           .relative(absProject, feedbackPath)
           .split(path.sep)
           .join("/");
+
+        liveState = {
+          ...liveState,
+          revision: liveState.revision + 1,
+          updatedAt: at,
+          selectedCandidateId: check.value.selectedCandidateId,
+          dials: check.value.dials,
+          ...(check.value.dials3D ? { dials3D: check.value.dials3D } : {}),
+          rejectedPatterns: check.value.rejectedPatterns,
+          notes: check.value.notes,
+        };
+        broadcastSse("live_state", { liveState });
 
         recordOutcome({
           status: "feedback_received",
@@ -910,6 +1229,18 @@ export async function startStudioServer(
           .join("/");
         const writtenFiles = [relDecisions, ...compiled.writtenFiles];
 
+        liveState = {
+          ...liveState,
+          revision: liveState.revision + 1,
+          updatedAt: at,
+          selectedCandidateId: selectedCandidate.id,
+          dials: decisions.dials,
+          ...(decisions.dials3D ? { dials3D: decisions.dials3D } : {}),
+          rejectedPatterns: decisions.rejectedPatterns,
+          notes: decisions.notes,
+        };
+        broadcastSse("live_state", { liveState });
+
         recordOutcome({
           status: "finalized",
           source: "studio",
@@ -980,6 +1311,34 @@ export async function startStudioServer(
         return;
       }
       closed = true;
+      clearInterval(sseKeepalive);
+      for (const timer of debounceTimers.values()) {
+        clearTimeout(timer);
+      }
+      debounceTimers.clear();
+      for (const w of watchers) {
+        try {
+          w.close();
+        } catch {
+          // ignore
+        }
+      }
+      for (const w of draftWatchers) {
+        try {
+          w.close();
+        } catch {
+          // ignore
+        }
+      }
+      draftWatchers = [];
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
+      sseClients.clear();
       statusSnapshot.closedAt = new Date().toISOString();
       persistStatus();
       await new Promise<void>((resolve, reject) => {

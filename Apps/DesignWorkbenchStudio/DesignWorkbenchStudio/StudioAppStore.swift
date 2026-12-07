@@ -1,0 +1,795 @@
+import Foundation
+import Observation
+import SwiftUI
+
+enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
+    case specimen
+    case draft
+    case scene3D
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .specimen: "Specimen"
+        case .draft: "Draft HTML"
+        case .scene3D: "3D Scene"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .specimen: "square.grid.2x2"
+        case .draft: "safari"
+        case .scene3D: "cube.transparent"
+        }
+    }
+}
+
+enum PreviewAppearanceMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: "Auto"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
+enum SpecimenStressState: String, CaseIterable, Identifiable, Sendable {
+    case normal
+    case longCopy
+    case empty
+    case error
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .normal: "Normal"
+        case .longCopy: "Long Copy"
+        case .empty: "Empty"
+        case .error: "Error"
+        }
+    }
+}
+
+enum ConnectionPhase: Equatable, Sendable {
+    case disconnected
+    case connecting
+    case connected
+    case reconnecting(attempt: Int)
+    case failed(String)
+
+    var isLive: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    var statusLabel: String {
+        switch self {
+        case .disconnected: "Offline"
+        case .connecting: "Connecting..."
+        case .connected: "Live"
+        case let .reconnecting(attempt): "Reconnecting (\(attempt))"
+        case .failed: "Connection Error"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class StudioAppStore {
+    private static let profilesStorageKey = "dev.oozoofrog.design-workbench.studio.profiles.v1"
+
+    let clientId: String = "studio-app-\(UUID().uuidString.prefix(8))"
+
+    private let client: StudioServerClient
+    private let tokenStore: any TokenStoring
+    private let userDefaults: UserDefaults
+
+    var connectionPhase: ConnectionPhase = .disconnected
+    var isSamplePreview: Bool = false
+    var activeTarget: StudioConnectionTarget?
+    var recentProfiles: [ConnectionProfile] = []
+
+    var session: SessionSpec?
+    var feedback: FeedbackSpec?
+    var drafts: [MountedDraftInfo] = []
+    var reviewStatus: ReviewStatusSnapshot?
+    var liveState: StudioLiveState?
+
+    var selectedCandidateId: String = "" {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != selectedCandidateId else { return }
+            syncCandidateDefaultsIfNeeded(for: selectedCandidateId)
+            scheduleLiveStatePush()
+        }
+    }
+
+    var dials: DialSettings = DialSettings(
+        density: 45,
+        warmth: 45,
+        borderClarity: 55,
+        roundness: 50,
+        motion: 45
+    ) {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != dials else { return }
+            scheduleLiveStatePush()
+        }
+    }
+
+    var dials3D: Dial3DSettings? {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != dials3D else { return }
+            scheduleLiveStatePush()
+        }
+    }
+
+    var rejectedPatterns: [String] = [] {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != rejectedPatterns else { return }
+            scheduleLiveStatePush()
+        }
+    }
+
+    var notes: String = "" {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != notes else { return }
+            scheduleLiveStatePush()
+        }
+    }
+
+    var activeDraftId: String? {
+        didSet {
+            guard !isApplyingRemoteState, oldValue != activeDraftId else { return }
+            scheduleLiveStatePush()
+        }
+    }
+
+    var centerStageMode: CenterStageMode = .specimen
+    var previewAppearance: PreviewAppearanceMode = .system
+    var previewHighContrast: Bool = false
+    var stressState: SpecimenStressState = .normal
+    var draftReloadNonce: Int = 0
+    var lastDraftUpdatedLabel: String?
+
+    var isSubmitting: Bool = false
+    var statusBanner: String?
+    var actionError: String?
+    var showConnectionSheet: Bool = false
+    var pendingConnectionInput: String = ""
+
+    private var streamTask: Task<Void, Never>?
+    private var pushDebounceTask: Task<Void, Never>?
+    private var isApplyingRemoteState: Bool = false
+    private var lastServerRevision: Int = -1
+    private var lastSubmittedRevisionAt: Date?
+
+    init(
+        client: StudioServerClient = StudioServerClient(),
+        tokenStore: any TokenStoring = KeychainTokenStore(),
+        userDefaults: UserDefaults = .standard
+    ) {
+        self.client = client
+        self.tokenStore = tokenStore
+        self.userDefaults = userDefaults
+        self.recentProfiles = Self.loadProfiles(from: userDefaults)
+    }
+
+    var selectedCandidate: CandidateDirection? {
+        guard let session else { return nil }
+        return session.candidates.first(where: { $0.id == selectedCandidateId }) ?? session.candidates.first
+    }
+
+    var activeDraft: MountedDraftInfo? {
+        if let activeDraftId, let match = drafts.first(where: { $0.id == activeDraftId }) {
+            return match
+        }
+        return drafts.first
+    }
+
+    var supports3D: Bool {
+        guard let session else { return false }
+        return session.project.platforms.contains(.threeD) || dials3D != nil || selectedCandidate?.default3D != nil
+    }
+
+    var availableStages: [CenterStageMode] {
+        var stages: [CenterStageMode] = [.specimen]
+        if !drafts.isEmpty {
+            stages.append(.draft)
+        }
+        if supports3D {
+            stages.append(.scene3D)
+        }
+        return stages
+    }
+
+    func resolvedTheme(systemColorScheme: ColorScheme) -> ResolvedStudioTheme? {
+        guard let candidate = selectedCandidate else { return nil }
+        let isDark: Bool = switch previewAppearance {
+        case .system: systemColorScheme == .dark
+        case .light: false
+        case .dark: true
+        }
+        return StudioTokenMath.resolveTheme(
+            candidate: candidate,
+            dials: dials,
+            isDark: isDark,
+            isHighContrast: previewHighContrast
+        )
+    }
+
+    func draftURL(for draft: MountedDraftInfo) -> URL? {
+        guard let activeTarget else { return nil }
+        return URL(string: draft.url, relativeTo: activeTarget.baseURL)?.absoluteURL
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard let parsed = StudioConnectionTarget.parse(url.absoluteString) else {
+            pendingConnectionInput = url.absoluteString
+            showConnectionSheet = true
+            return
+        }
+        if let token = parsed.token, !token.isEmpty {
+            connect(target: parsed)
+        } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
+            connect(target: StudioConnectionTarget(baseURL: parsed.baseURL, token: saved))
+        } else {
+            pendingConnectionInput = parsed.baseURL.absoluteString
+            showConnectionSheet = true
+        }
+    }
+
+    func connect(rawInput: String, tokenOverride: String? = nil) {
+        let trimmedToken = tokenOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = StudioConnectionTarget.parse(rawInput, fallbackToken: trimmedToken) else {
+            actionError = "Enter a valid http(s) or design-workbench:// review URL."
+            return
+        }
+        let resolvedToken = parsed.token ?? tokenStore.loadToken(for: parsed.canonicalKey)
+        let finalTarget = StudioConnectionTarget(baseURL: parsed.baseURL, token: resolvedToken)
+        connect(target: finalTarget)
+    }
+
+    func loadSavedProfile(_ profile: ConnectionProfile) {
+        guard let baseURL = URL(string: profile.baseURLString) else {
+            actionError = "Saved URL is invalid."
+            return
+        }
+        let savedToken = tokenStore.loadToken(for: profile.baseURLString)
+        connect(target: StudioConnectionTarget(baseURL: baseURL, token: savedToken))
+    }
+
+    func forgetProfile(_ profile: ConnectionProfile) {
+        tokenStore.deleteToken(for: profile.baseURLString)
+        recentProfiles.removeAll { $0.id == profile.id }
+        saveProfiles()
+        if activeTarget?.canonicalKey == profile.baseURLString {
+            disconnect()
+        }
+    }
+
+    func connect(target: StudioConnectionTarget) {
+        stopBackgroundTasks()
+        isSamplePreview = false
+        activeTarget = target
+        lastServerRevision = -1
+        actionError = nil
+        statusBanner = nil
+        connectionPhase = .connecting
+
+        if let token = target.token, !token.isEmpty {
+            tokenStore.saveToken(token, for: target.canonicalKey)
+        }
+
+        Task {
+            do {
+                let response = try await client.fetchSession(target: target)
+                applySessionSnapshot(response, initialLoad: true)
+                connectionPhase = .connected
+                recordProfile(for: response, target: target)
+                startSSEStream(for: target)
+            } catch {
+                if case StudioAPIError.unauthorized = error {
+                    pendingConnectionInput = target.baseURL.absoluteString
+                    showConnectionSheet = true
+                }
+                connectionPhase = .failed(error.localizedDescription)
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    func disconnect() {
+        stopBackgroundTasks()
+        isSamplePreview = false
+        activeTarget = nil
+        session = nil
+        feedback = nil
+        drafts = []
+        reviewStatus = nil
+        liveState = nil
+        lastServerRevision = -1
+        statusBanner = nil
+        actionError = nil
+        connectionPhase = .disconnected
+    }
+
+    func loadSamplePreview() {
+        stopBackgroundTasks()
+        isSamplePreview = true
+        activeTarget = nil
+        connectionPhase = .disconnected
+        actionError = nil
+        statusBanner = "Loaded local sample preview. Connect a review URL to enable live sync and approval."
+
+        let sample = Self.makeSampleSession()
+        session = sample
+        drafts = []
+        feedback = nil
+        reviewStatus = nil
+        liveState = nil
+        isApplyingRemoteState = true
+        if let first = sample.candidates.first {
+            selectedCandidateId = first.id
+            dials = first.defaultDials
+            dials3D = first.default3D
+        }
+        rejectedPatterns = []
+        notes = ""
+        activeDraftId = nil
+        centerStageMode = .specimen
+        isApplyingRemoteState = false
+    }
+
+    func resetDialsToCandidateDefault() {
+        guard let candidate = selectedCandidate else { return }
+        dials = candidate.defaultDials
+        if let candidate3D = candidate.default3D {
+            dials3D = candidate3D
+        }
+    }
+
+    func toggleRejectedPattern(_ pattern: String) {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if rejectedPatterns.contains(trimmed) {
+            rejectedPatterns.removeAll { $0 == trimmed }
+        } else {
+            rejectedPatterns.append(trimmed)
+        }
+    }
+
+    func submitRound2Feedback() async {
+        guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else {
+            actionError = "Connect to a live review server before submitting Round 2 feedback."
+            return
+        }
+        isSubmitting = true
+        actionError = nil
+        defer { isSubmitting = false }
+
+        do {
+            let payload = StudioSubmitPayload(
+                selectedCandidateId: selectedCandidateId,
+                dials: dials,
+                dials3D: dials3D,
+                rejectedPatterns: rejectedPatterns,
+                notes: notes
+            )
+            let response = try await client.postFeedback(target: activeTarget, payload: payload)
+            feedback = response.feedback
+            statusBanner = "Round 2 feedback saved to \(response.savedPath)"
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func approveAndCompile() async {
+        guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else {
+            actionError = "Connect to a live review server before approving."
+            return
+        }
+        isSubmitting = true
+        actionError = nil
+        defer { isSubmitting = false }
+
+        do {
+            let payload = StudioSubmitPayload(
+                selectedCandidateId: selectedCandidateId,
+                dials: dials,
+                dials3D: dials3D,
+                rejectedPatterns: rejectedPatterns,
+                notes: notes
+            )
+            let response = try await client.postFinalize(target: activeTarget, payload: payload)
+            let summaryCount = response.writtenFiles.count
+            statusBanner = "Approved & compiled \(summaryCount) outputs (\(response.decisionsPath))"
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func reloadActiveDraft() {
+        draftReloadNonce += 1
+    }
+
+    private func stopBackgroundTasks() {
+        streamTask?.cancel()
+        streamTask = nil
+        pushDebounceTask?.cancel()
+        pushDebounceTask = nil
+    }
+
+    private func startSSEStream(for target: StudioConnectionTarget) {
+        streamTask?.cancel()
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            var attempt = 0
+            while !Task.isCancelled {
+                do {
+                    for try await event in self.client.streamEvents(target: target) {
+                        attempt = 0
+                        self.connectionPhase = .connected
+                        self.handleSSEEvent(event)
+                    }
+                    if Task.isCancelled { break }
+                    attempt += 1
+                } catch is CancellationError {
+                    break
+                } catch let apiError as StudioAPIError {
+                    if apiError == .unauthorized {
+                        self.connectionPhase = .failed(apiError.localizedDescription)
+                        self.actionError = apiError.localizedDescription
+                        break
+                    }
+                    attempt += 1
+                } catch {
+                    attempt += 1
+                }
+
+                guard !Task.isCancelled else { break }
+                self.connectionPhase = .reconnecting(attempt: attempt)
+                let delaySeconds = min(10.0, pow(2.0, Double(min(attempt - 1, 3))))
+                try? await Task.sleep(for: .seconds(delaySeconds))
+            }
+        }
+    }
+
+    private func handleSSEEvent(_ event: StudioSSEEvent) {
+        switch event {
+        case let .snapshot(response):
+            applySessionSnapshot(response, initialLoad: false)
+        case let .sessionUpdated(response):
+            applySessionSnapshot(response, initialLoad: false)
+            statusBanner = "Session updated from workspace"
+        case let .liveState(remoteLiveState):
+            applyRemoteLiveState(remoteLiveState)
+        case let .draftUpdated(updated):
+            draftReloadNonce += 1
+            lastDraftUpdatedLabel = "Updated \(updated.draftId)"
+        case let .decision(decision):
+            reviewStatus = decision.reviewStatus
+            applyRemoteLiveState(decision.liveState)
+            if decision.outcome.status == .finalized {
+                statusBanner = "Approved & compiled via \(decision.outcome.source)"
+            } else if decision.outcome.status == .feedbackReceived {
+                statusBanner = "Round 2 feedback recorded via \(decision.outcome.source)"
+            }
+        }
+    }
+
+    private func applySessionSnapshot(_ response: StudioSessionResponse, initialLoad: Bool) {
+        session = response.session
+        feedback = response.feedback
+        drafts = response.drafts
+        reviewStatus = response.reviewStatus
+
+        applyRemoteLiveState(response.liveState, force: initialLoad)
+
+        if initialLoad {
+            if !response.drafts.isEmpty {
+                centerStageMode = .draft
+            } else if response.session.project.platforms.contains(.threeD) {
+                centerStageMode = .scene3D
+            } else {
+                centerStageMode = .specimen
+            }
+        } else if !availableStages.contains(centerStageMode) {
+            centerStageMode = .specimen
+        }
+    }
+
+    private func applyRemoteLiveState(_ remote: StudioLiveState, force: Bool = false) {
+        guard force || remote.revision >= lastServerRevision else { return }
+        lastServerRevision = remote.revision
+        liveState = remote
+
+        // Ignore our own echo unless this is an explicit snapshot refresh after reconnection.
+        if !force,
+           remote.clientId == clientId,
+           let lastSent = lastSubmittedRevisionAt,
+           Date().timeIntervalSince(lastSent) < 2.0 {
+            return
+        }
+
+        isApplyingRemoteState = true
+        selectedCandidateId = remote.selectedCandidateId
+        dials = remote.dials
+        if let remote3D = remote.dials3D {
+            dials3D = remote3D
+        } else if dials3D == nil {
+            dials3D = selectedCandidate?.default3D
+        }
+        rejectedPatterns = remote.rejectedPatterns
+        notes = remote.notes
+        activeDraftId = remote.activeDraftId ?? drafts.first?.id
+        isApplyingRemoteState = false
+    }
+
+    private func syncCandidateDefaultsIfNeeded(for candidateId: String) {
+        guard let candidate = session?.candidates.first(where: { $0.id == candidateId }) else { return }
+        isApplyingRemoteState = true
+        dials = candidate.defaultDials
+        if let candidate3D = candidate.default3D {
+            dials3D = candidate3D
+        }
+        if let matchingDraft = drafts.first(where: { $0.candidateId == candidate.id }) {
+            activeDraftId = matchingDraft.id
+        }
+        isApplyingRemoteState = false
+    }
+
+    private func scheduleLiveStatePush() {
+        guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else { return }
+        pushDebounceTask?.cancel()
+        let patch = StudioLiveStatePatchRequest(
+            selectedCandidateId: selectedCandidateId,
+            dials: dials,
+            dials3D: dials3D,
+            rejectedPatterns: rejectedPatterns,
+            notes: notes,
+            activeDraftId: activeDraftId,
+            clientId: clientId
+        )
+        pushDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(85))
+            guard !Task.isCancelled, let self else { return }
+            do {
+                self.lastSubmittedRevisionAt = Date()
+                let updated = try await self.client.postLiveState(target: activeTarget, patch: patch)
+                self.lastServerRevision = max(self.lastServerRevision, updated.revision)
+                self.liveState = updated
+            } catch {
+                if case StudioAPIError.unauthorized = error {
+                    self.connectionPhase = .failed(error.localizedDescription)
+                    self.actionError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func recordProfile(for response: StudioSessionResponse, target: StudioConnectionTarget) {
+        let profile = ConnectionProfile(
+            id: target.canonicalKey,
+            name: response.session.project.name,
+            baseURLString: target.canonicalKey,
+            lastConnectedAt: Date(),
+            lastTransport: response.reviewStatus.transport
+        )
+        recentProfiles.removeAll { $0.id == profile.id }
+        recentProfiles.insert(profile, at: 0)
+        if recentProfiles.count > 10 {
+            recentProfiles = Array(recentProfiles.prefix(10))
+        }
+        saveProfiles()
+    }
+
+    private func saveProfiles() {
+        if let data = try? JSONEncoder().encode(recentProfiles) {
+            userDefaults.set(data, forKey: Self.profilesStorageKey)
+        }
+    }
+
+    private static func loadProfiles(from defaults: UserDefaults) -> [ConnectionProfile] {
+        guard let data = defaults.data(forKey: profilesStorageKey),
+              let decoded = try? JSONDecoder().decode([ConnectionProfile].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private static func makeSampleSession() -> SessionSpec {
+        let calmLight = SemanticColorScheme(
+            canvas: "#F7F5F0",
+            surface: "#FFFFFF",
+            surfaceElevated: "#FFFDF9",
+            textPrimary: "#181A1F",
+            textSecondary: "#5A606B",
+            border: "#DCD7CD",
+            borderStrong: "#B5AEA0",
+            accent: "#1F5E5B",
+            accentForeground: "#FFFFFF",
+            danger: "#B42318",
+            success: "#146C43",
+            warning: "#9A5B04"
+        )
+        let calmDark = SemanticColorScheme(
+            canvas: "#121518",
+            surface: "#1A1E23",
+            surfaceElevated: "#232930",
+            textPrimary: "#F2F4F7",
+            textSecondary: "#9DA7B3",
+            border: "#2E3640",
+            borderStrong: "#4B5666",
+            accent: "#4FB3AA",
+            accentForeground: "#0B1413",
+            danger: "#F97066",
+            success: "#47CD89",
+            warning: "#FDB022"
+        )
+        let studioLight = SemanticColorScheme(
+            canvas: "#F4F5F7",
+            surface: "#FFFFFF",
+            surfaceElevated: "#FFFFFF",
+            textPrimary: "#111318",
+            textSecondary: "#525866",
+            border: "#E1E4EA",
+            borderStrong: "#9EA6B8",
+            accent: "#2457D6",
+            accentForeground: "#FFFFFF",
+            danger: "#C62828",
+            success: "#1B7A43",
+            warning: "#A16207"
+        )
+        let studioDark = SemanticColorScheme(
+            canvas: "#0E1014",
+            surface: "#161920",
+            surfaceElevated: "#1F242E",
+            textPrimary: "#F3F5F8",
+            textSecondary: "#9AA3B2",
+            border: "#282E3A",
+            borderStrong: "#4A5468",
+            accent: "#6B95FF",
+            accentForeground: "#071024",
+            danger: "#FF7070",
+            success: "#4CE08A",
+            warning: "#FACC15"
+        )
+
+        return SessionSpec(
+            version: 1,
+            round: 1,
+            project: SessionProjectInfo(
+                name: "Sample Studio Preview",
+                slug: "sample-preview",
+                oneLiner: "Interactive design direction preview before live server connection.",
+                audience: "Product Designers & Apple Engineers",
+                platforms: [.apple, .web, .threeD],
+                references: ["Linear Precision", "Things 3 Craft"],
+                constraints: ["WCAG AA Contrast", "Dynamic Type safe"]
+            ),
+            realContent: RealServiceContent(
+                appTitle: "Editorial Desk",
+                primaryAction: "Publish Issue",
+                secondaryAction: "Compare Tokens",
+                navItems: ["Inbox", "Drafts", "Tokens", "Archive"],
+                metrics: [
+                    ServiceMetric(label: "Open Drafts", value: "14", delta: "+3"),
+                    ServiceMetric(label: "Token Drift", value: "0", delta: "Clean"),
+                    ServiceMetric(label: "Contrast", value: "7.8:1", delta: "AAA")
+                ],
+                workspaceTitle: "Active Review Queue",
+                workspaceItems: [
+                    WorkspaceItem(
+                        title: "Split Folio Inspector",
+                        subtitle: "Two-column iPad workspace with floating specimen ruler",
+                        status: "Ready",
+                        meta: "2m ago"
+                    ),
+                    WorkspaceItem(
+                        title: "Toolbar Density Scale",
+                        subtitle: "Compact button group alignment on 11-inch iPad portrait",
+                        status: "Needs Check",
+                        meta: "18m ago"
+                    )
+                ],
+                longStringSample: "Long multi-line technical specification headline testing wrapping, baseline rhythm, and safe padding across compact phone and split iPad panels without clipped glyphs.",
+                emptyState: EmptyStateCopy(
+                    title: "No Drafts Mounted Yet",
+                    body: "Pass --draft docs/design/prototype.html when launching design-workbench review.",
+                    action: "Open Connection Sheet"
+                ),
+                errorState: ErrorStateCopy(
+                    title: "Token Verification Failed",
+                    body: "Semantic border token fell below 3:1 against elevated card surface.",
+                    retryLabel: "Recalculate Contrast"
+                ),
+                sceneSubject: SceneSubjectSpec(
+                    name: "Reference Hardware Console",
+                    caption: "Real-time material & lighting preview controlled by 3D dials.",
+                    presetKind: "hardware-synth"
+                )
+            ),
+            candidates: [
+                CandidateDirection(
+                    id: "warm-folio",
+                    name: "Warm Paper Folio",
+                    tagline: "Editorial stone canvas with deep teal emphasis",
+                    rationale: "Reduces eye strain during long iPad layout reviews while keeping borders crisp.",
+                    referenceMetaphor: "Archival drafting desk",
+                    palette: CandidatePalette(light: calmLight, dark: calmDark),
+                    typography: TypographySpec(
+                        displayFont: "New York",
+                        bodyFont: "SF Pro",
+                        monoFont: "SF Mono",
+                        appleFontDesign: .serif,
+                        baseSizePx: 15,
+                        scaleRatio: 1.2
+                    ),
+                    defaultDials: DialSettings(
+                        density: 38,
+                        warmth: 68,
+                        borderClarity: 52,
+                        roundness: 58,
+                        motion: 46
+                    ),
+                    default3D: Dial3DSettings(
+                        lightingMood: .studioSoftbox,
+                        materialFeel: .matteCeramic,
+                        cameraPerspective: .productHero,
+                        motionBudget: .interactive60fpsFallback,
+                        baseMaterialColor: "#EAE4D9",
+                        accentMaterialColor: "#1F5E5B",
+                        backdropLight: "#F7F5F0",
+                        backdropDark: "#121518"
+                    ),
+                    appleNotes: "Native NavigationSplitView with inset grouped inspector."
+                ),
+                CandidateDirection(
+                    id: "precision-grid",
+                    name: "Precision Grid",
+                    tagline: "Neutral hairline instrument with high information clarity",
+                    rationale: "Maximizes tabular alignment for token & typography inspection.",
+                    referenceMetaphor: "Calibrated oscilloscope",
+                    palette: CandidatePalette(light: studioLight, dark: studioDark),
+                    typography: TypographySpec(
+                        displayFont: "SF Pro Display",
+                        bodyFont: "SF Pro Text",
+                        monoFont: "SF Mono",
+                        appleFontDesign: .default,
+                        baseSizePx: 14,
+                        scaleRatio: 1.18
+                    ),
+                    defaultDials: DialSettings(
+                        density: 64,
+                        warmth: 24,
+                        borderClarity: 78,
+                        roundness: 32,
+                        motion: 28
+                    ),
+                    default3D: Dial3DSettings(
+                        lightingMood: .dramaticRim,
+                        materialFeel: .brushedMetal,
+                        cameraPerspective: .isometricPrecision,
+                        motionBudget: .staticLowPower,
+                        baseMaterialColor: "#CBD2DC",
+                        accentMaterialColor: "#2457D6",
+                        backdropLight: "#F4F5F7",
+                        backdropDark: "#0E1014"
+                    ),
+                    appleNotes: "Tight hairline dividers and monospace numeric readouts."
+                )
+            ],
+            drafts: nil
+        )
+    }
+}

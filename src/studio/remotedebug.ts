@@ -322,3 +322,79 @@ export function submitRemoteDebugReview(
     }
   }
 }
+
+export interface PushRemoteDebugLinkOptions {
+  projectDir: string;
+  sessionProjectName: string;
+  url: string;
+  title: string;
+  rdBin?: string;
+  rdProject?: string;
+}
+
+export interface RemoteDebugLinkResult {
+  ok: true;
+  url: string;
+  title: string;
+  project?: string;
+}
+
+export function pushRemoteDebugLink(
+  opts: PushRemoteDebugLinkOptions,
+): RemoteDebugLinkResult {
+  const rdBin = resolveRemoteDebugCli(opts.rdBin);
+  if (!rdBin) {
+    throw new Error(
+      `RemoteDebug CLI not found or not executable (checked ${opts.rdBin ?? process.env.REMOTEDEBUG_CLI ?? DEFAULT_REMOTEDEBUG_CLI})`,
+    );
+  }
+
+  const absProject = path.resolve(opts.projectDir);
+  const resolvedProject = inferRemoteDebugProject(
+    absProject,
+    opts.sessionProjectName,
+    rdBin,
+    opts.rdProject,
+  );
+
+  const cmdArgs = resolvedProject
+    ? ["link", opts.url, opts.title, resolvedProject]
+    : ["link", opts.url, opts.title];
+
+  const run = spawnSync(rdBin, cmdArgs, {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  if (run.error) {
+    throw new Error(`Failed to execute RemoteDebug CLI link: ${run.error.message}`);
+  }
+  const rawOut = (run.stdout ?? "").trim();
+  const rawErr = (run.stderr ?? "").trim();
+  if (!rawOut) {
+    throw new Error(
+      `RemoteDebug link produced no output (exit ${run.status}): ${rawErr}`,
+    );
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawOut) as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      `Invalid JSON from RemoteDebug link (exit ${run.status}): ${rawOut}`,
+    );
+  }
+  if (run.status !== 0 || parsed.ok === false) {
+    const errMsg =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : rawErr || `exit ${run.status}`;
+    throw new Error(`RemoteDebug link push failed: ${errMsg}`);
+  }
+
+  return {
+    ok: true,
+    url: opts.url,
+    title: opts.title,
+    ...(resolvedProject !== undefined ? { project: resolvedProject } : {}),
+  };
+}

@@ -22,8 +22,8 @@ function printHelp(): void {
 
 Usage:
   design-workbench init [--project <dir>] [--example]
-  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
+  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--rd-project <name|path>] [--wait] [--json]
+  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--rd-project <name|path>] [--wait] [--json] [--open]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -291,6 +291,7 @@ function formatReviewSummary(
     `Project:    ${projectDir}`,
     `Local URL:  ${handle.localUrl}`,
     `Remote URL: ${handle.remoteUrl}`,
+    `Studio App: ${handle.appUrl}`,
     `Expires At: ${handle.expiresAt}`,
   ];
   if (handle.drafts.length > 0) {
@@ -314,6 +315,9 @@ function formatReviewSummary(
       lines.push(`RemoteDebug Project:   ${handle.remotedebug.project}`);
     }
   }
+  if (handle.pushedLink) {
+    lines.push(`RemoteDebug App Link:  pushed (${handle.pushedLink.title})`);
+  }
   return lines.join("\n");
 }
 
@@ -329,6 +333,7 @@ async function runReviewCommand(
   const token = parseFlag(args, "--token");
   const swiftailHostname = parseFlag(args, "--swiftail-hostname");
   const remotedebug = args.includes("--remotedebug");
+  const pushAppLink = args.includes("--push-app-link");
   const rdProject = parseFlag(args, "--rd-project");
   const waitMode = args.includes("--wait");
   const asJson = args.includes("--json");
@@ -358,6 +363,7 @@ async function runReviewCommand(
       }
     },
     remotedebug,
+    pushAppLink,
     rdProject,
   });
 
@@ -446,6 +452,7 @@ async function run(): Promise<void> {
       args.includes("--remote") ||
       args.includes("--transport") ||
       args.includes("--remotedebug") ||
+      args.includes("--push-app-link") ||
       args.includes("--wait") ||
       args.includes("--json") ||
       args.includes("--ttl") ||

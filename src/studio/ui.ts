@@ -1212,10 +1212,14 @@ export function renderStudioHtml(): string {
       session: null,
       drafts: [],
       activeDraftId: null,
+      draftReloadNonce: 0,
       viewMode: "specimen",
       draftWidth: "100%",
       reviewToken: null,
       reviewStatus: null,
+      clientId: (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : ("web-" + Math.random().toString(36).slice(2)),
+      syncTimer: null,
+      eventSource: null,
       selectedId: null,
       colorMode: "light",
       reduceMotion: false,
@@ -1225,6 +1229,116 @@ export function renderStudioHtml(): string {
       notes: "",
       orbit: { yaw: 0.62, pitch: 0.44, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 }
     };
+
+    function scheduleLiveSync() {
+      if (!state.session || !state.dials) return;
+      if (state.syncTimer) clearTimeout(state.syncTimer);
+      state.syncTimer = setTimeout(async () => {
+        state.syncTimer = null;
+        const cand = getActiveCandidate();
+        if (!cand) return;
+        try {
+          await apiFetch("/api/live-state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              selectedCandidateId: cand.id,
+              dials: state.dials,
+              dials3D: state.dials3D || undefined,
+              rejectedPatterns: Array.from(state.rejected),
+              notes: document.getElementById("notesBox").value || "",
+              activeDraftId: state.activeDraftId || undefined,
+              clientId: state.clientId
+            })
+          });
+        } catch {
+          // Non-fatal sync retry on next interaction
+        }
+      }, 80);
+    }
+
+    function applyRemoteLiveState(ls, force) {
+      if (!ls || !state.session) return;
+      if (!force && ls.clientId && ls.clientId === state.clientId) return;
+      const cand = state.session.candidates.find((c) => c.id === ls.selectedCandidateId);
+      if (cand) {
+        state.selectedId = cand.id;
+      }
+      if (ls.dials) {
+        state.dials = { ...ls.dials };
+      }
+      if (ls.dials3D) {
+        state.dials3D = { ...ls.dials3D };
+      }
+      if (Array.isArray(ls.rejectedPatterns)) {
+        state.rejected = new Set(ls.rejectedPatterns);
+      }
+      if (typeof ls.notes === "string") {
+        state.notes = ls.notes;
+        const box = document.getElementById("notesBox");
+        if (box && document.activeElement !== box) {
+          box.value = ls.notes;
+        }
+      }
+      if (ls.activeDraftId && state.drafts.some((d) => d.id === ls.activeDraftId)) {
+        state.activeDraftId = ls.activeDraftId;
+      }
+      renderAll();
+    }
+
+    function connectLiveEvents() {
+      if (typeof EventSource === "undefined") return;
+      if (state.eventSource) {
+        try { state.eventSource.close(); } catch {}
+      }
+      const eventsUrl = "/api/events" + (state.reviewToken ? "?t=" + encodeURIComponent(state.reviewToken) : "");
+      const es = new EventSource(eventsUrl);
+      state.eventSource = es;
+
+      es.addEventListener("live_state", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          applyRemoteLiveState(payload.liveState, false);
+        } catch {}
+      });
+
+      es.addEventListener("session_updated", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload.session) state.session = payload.session;
+          if (Array.isArray(payload.drafts)) state.drafts = payload.drafts;
+          if (payload.reviewStatus) state.reviewStatus = payload.reviewStatus;
+          if (payload.liveState) {
+            applyRemoteLiveState(payload.liveState, true);
+          } else {
+            renderAll();
+          }
+        } catch {}
+      });
+
+      es.addEventListener("draft_updated", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (!state.activeDraftId || !payload.draftId || payload.draftId === state.activeDraftId) {
+            state.draftReloadNonce += 1;
+            const frame = document.getElementById("draftFrame");
+            if (frame) frame.dataset.loadedDraftUrl = "";
+            renderDraftStage();
+          }
+        } catch {}
+      });
+
+      es.addEventListener("decision", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload.reviewStatus) state.reviewStatus = payload.reviewStatus;
+          if (payload.liveState) applyRemoteLiveState(payload.liveState, true);
+          if (payload.outcome && payload.outcome.status) {
+            showStatus(true, "검토 상태 업데이트: " + payload.outcome.status + " (" + (payload.outcome.source || "remote") + ")");
+          }
+        } catch {}
+      });
+    }
 
     function apiFetch(url, init) {
       const opts = { ...(init || {}), credentials: "same-origin" };
@@ -1300,6 +1414,7 @@ export function renderStudioHtml(): string {
                 if (cand.default3D) state.dials3D = { ...cand.default3D };
               }
             }
+            scheduleLiveSync();
             renderAll();
           });
         });
@@ -1316,7 +1431,10 @@ export function renderStudioHtml(): string {
 
       const frame = document.getElementById("draftFrame");
       frame.style.width = state.draftWidth;
-      const desiredSrc = activeDraft.url + (state.reviewToken ? "?t=" + encodeURIComponent(state.reviewToken) : "");
+      const params = [];
+      if (state.reviewToken) params.push("t=" + encodeURIComponent(state.reviewToken));
+      if (state.draftReloadNonce > 0) params.push("r=" + state.draftReloadNonce);
+      const desiredSrc = activeDraft.url + (params.length > 0 ? "?" + params.join("&") : "");
       if (frame.dataset.loadedDraftUrl !== desiredSrc) {
         frame.dataset.loadedDraftUrl = desiredSrc;
         frame.src = desiredSrc;
@@ -1726,6 +1844,7 @@ export function renderStudioHtml(): string {
           const next = session.candidates.find((c) => c.id === btn.dataset.candId);
           if (!next) return;
           applySelectedCandidate(next);
+          scheduleLiveSync();
           renderAll();
         });
       });
@@ -1846,6 +1965,7 @@ export function renderStudioHtml(): string {
           const next = session.candidates.find((c) => c.id === el.dataset.miniId);
           if (!next) return;
           applySelectedCandidate(next);
+          scheduleLiveSync();
           renderAll();
         });
       });
@@ -1864,6 +1984,7 @@ export function renderStudioHtml(): string {
       dialList2D.querySelectorAll("[data-dial-key]").forEach((input) => {
         input.addEventListener("input", () => {
           state.dials[input.dataset.dialKey] = Number(input.value);
+          scheduleLiveSync();
           renderAll();
         });
       });
@@ -1886,6 +2007,7 @@ export function renderStudioHtml(): string {
         dialList3D.querySelectorAll("[data-d3-key]").forEach((btn) => {
           btn.addEventListener("click", () => {
             state.dials3D[btn.dataset.d3Key] = btn.dataset.d3Val;
+            scheduleLiveSync();
             renderAll();
           });
         });
@@ -1902,6 +2024,7 @@ export function renderStudioHtml(): string {
         btn.addEventListener("click", () => {
           const id = btn.dataset.rejectId;
           if (state.rejected.has(id)) state.rejected.delete(id); else state.rejected.add(id);
+          scheduleLiveSync();
           renderAll();
         });
       });
@@ -1981,6 +2104,7 @@ export function renderStudioHtml(): string {
       });
       document.getElementById("saveFeedbackBtn").addEventListener("click", () => postAction("/api/feedback"));
       document.getElementById("finalizeBtn").addEventListener("click", () => postAction("/api/finalize"));
+      document.getElementById("notesBox").addEventListener("input", () => scheduleLiveSync());
 
       const wrap = document.getElementById("canvasWrap");
       wrap.addEventListener("pointerdown", (e) => {
@@ -2057,6 +2181,7 @@ export function renderStudioHtml(): string {
         document.getElementById("notesBox").value = data.feedback.notes;
       }
       renderAll();
+      connectLiveEvents();
     }
 
     boot();

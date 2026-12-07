@@ -797,3 +797,166 @@ setInterval(() => {}, 1000);
     fs.rmSync(mockBinDir, { recursive: true, force: true });
   }
 });
+
+test("realtime SSE: streams snapshot, live_state, draft_updated, and builds appUrl + pushAppLink", async () => {
+  const dir = initTempProject("dw-sse-");
+  const draftPath = path.join(dir, "docs", "design", "live-draft.html");
+  fs.mkdirSync(path.dirname(draftPath), { recursive: true });
+  fs.writeFileSync(draftPath, "<!doctype html><h1>v1</h1>", "utf8");
+
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-link-"));
+  const capturedLinkPath = path.join(mockBinDir, "captured-link.json");
+  const mockRd = path.join(mockBinDir, "rd");
+  fs.writeFileSync(
+    mockRd,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const [cmd, ...rest] = process.argv.slice(1);
+if (cmd === "status") {
+  console.log(JSON.stringify({ ok: true, projects: [] }));
+  process.exit(0);
+}
+if (cmd === "link") {
+  fs.writeFileSync(${JSON.stringify(capturedLinkPath)}, JSON.stringify(rest));
+  console.log(JSON.stringify({ ok: true }));
+  process.exit(0);
+}
+console.log(JSON.stringify({ ok: false, error: "unsupported" }));
+process.exit(1);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const abortCtrl = new AbortController();
+
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "local",
+      drafts: ["docs/design/live-draft.html"],
+      pushAppLink: true,
+      rdBin: mockRd,
+    });
+
+    const expectedAppUrl = `design-workbench://connect?url=${encodeURIComponent(service.remoteUrl)}`;
+    assert.equal(service.appUrl, expectedAppUrl);
+    assert.ok(service.pushedLink?.ok);
+    const linkArgs = JSON.parse(fs.readFileSync(capturedLinkPath, "utf8")) as string[];
+    assert.equal(linkArgs[0], expectedAppUrl);
+
+    const sseRes = await fetch(
+      `http://127.0.0.1:${service.port}/api/events`,
+      {
+        headers: { "X-Review-Token": service.authToken },
+        signal: abortCtrl.signal,
+      },
+    );
+    assert.equal(sseRes.status, 200);
+    assert.ok(
+      (sseRes.headers.get("content-type") ?? "").includes("text/event-stream"),
+    );
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+
+    const waitForEvent = async (
+      name: string,
+      timeoutMs = 5000,
+    ): Promise<Record<string, unknown>> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const idx = events.findIndex((e) => e.event === name);
+        if (idx !== -1) {
+          return events.splice(idx, 1)[0]!.data;
+        }
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, rej) =>
+            setTimeout(() => rej(new Error(`Timed out waiting for SSE ${name}`)), 3000),
+          ),
+        ]);
+        if (chunk.done) {
+          break;
+        }
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let sep: number;
+        while ((sep = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          let evName = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("event:")) {
+              evName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length > 0) {
+            events.push({
+              event: evName,
+              data: JSON.parse(dataLines.join("\n")) as Record<string, unknown>,
+            });
+          }
+        }
+      }
+      throw new Error(`Missing SSE event: ${name}`);
+    };
+
+    // 1. Snapshot arrives immediately
+    const snap = await waitForEvent("snapshot");
+    const sessObj = snap.session as {
+      candidates: Array<{ id: string; defaultDials: Record<string, number>; default3D: unknown }>;
+    };
+    const cand = sessObj.candidates[1]!;
+
+    // 2. POST /api/live-state broadcasts live_state over SSE
+    const postRes = await fetch(
+      `http://127.0.0.1:${service.port}/api/live-state`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${service.authToken}`,
+        },
+        body: JSON.stringify({
+          selectedCandidateId: cand.id,
+          dials: { ...cand.defaultDials, density: 77 },
+          dials3D: cand.default3D,
+          rejectedPatterns: ["nested-cards"],
+          notes: "Synced live from iPad",
+          clientId: "ipad-client-1",
+        }),
+      },
+    );
+    assert.equal(postRes.status, 200);
+    const liveEvent = await waitForEvent("live_state");
+    const liveState = liveEvent.liveState as {
+      selectedCandidateId: string;
+      dials: { density: number };
+      notes: string;
+      clientId: string;
+    };
+    assert.equal(liveState.selectedCandidateId, cand.id);
+    assert.equal(liveState.dials.density, 77);
+    assert.equal(liveState.notes, "Synced live from iPad");
+    assert.equal(liveState.clientId, "ipad-client-1");
+
+    // 3. Modifying mounted draft file triggers draft_updated over SSE
+    fs.writeFileSync(draftPath, "<!doctype html><h1>v2</h1>", "utf8");
+    const draftEvent = await waitForEvent("draft_updated");
+    assert.equal(draftEvent.draftId, "live-draft");
+  } finally {
+    abortCtrl.abort();
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});

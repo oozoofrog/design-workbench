@@ -6,7 +6,9 @@ import path from "node:path";
 import { validateSessionSpec } from "../schema.js";
 import type { MountedDraft } from "./drafts.js";
 import {
+  type RemoteDebugLinkResult,
   type RemoteDebugReviewSubmission,
+  pushRemoteDebugLink,
   submitRemoteDebugReview,
 } from "./remotedebug.js";
 import {
@@ -34,6 +36,7 @@ export interface StartReviewServiceOptions {
   ttlMinutes?: number;
   token?: string;
   remotedebug?: boolean;
+  pushAppLink?: boolean;
   rdProject?: string;
   rdBin?: string;
   cloudflaredBin?: string;
@@ -47,12 +50,14 @@ export interface StartReviewServiceOptions {
 export interface ReviewServiceHandle {
   localUrl: string;
   remoteUrl: string;
+  appUrl: string;
   port: number;
   transport: ReviewTransport;
   authToken: string;
   expiresAt: string;
   drafts: MountedDraft[];
   remotedebug: RemoteDebugReviewSubmission | null;
+  pushedLink: RemoteDebugLinkResult | null;
   swiftail: SwiftailMeta | null;
   getStatus: () => ReviewStatusSnapshot;
   waitForDecision: () => Promise<ReviewDecisionOutcome>;
@@ -569,13 +574,18 @@ export async function startReviewService(
     }
 
     const remoteUrl = `${remoteBaseUrl}/?t=${encodeURIComponent(authToken)}`;
+    const appUrl = `design-workbench://connect?url=${encodeURIComponent(remoteUrl)}`;
+
+    const sessionForIntegration =
+      options.remotedebug || options.pushAppLink
+        ? loadValidatedSession(absProject)
+        : null;
 
     let remotedebug: RemoteDebugReviewSubmission | null = null;
-    if (options.remotedebug) {
-      const session = loadValidatedSession(absProject);
+    if (options.remotedebug && sessionForIntegration) {
       remotedebug = submitRemoteDebugReview({
         projectDir: absProject,
-        session,
+        session: sessionForIntegration,
         remoteUrl,
         localPort: serverHandle.port,
         callbackToken,
@@ -587,6 +597,18 @@ export async function startReviewService(
         reviewId: remotedebug.reviewId,
         itemId: remotedebug.itemId,
         ...(remotedebug.project ? { project: remotedebug.project } : {}),
+      });
+    }
+
+    let pushedLink: RemoteDebugLinkResult | null = null;
+    if (options.pushAppLink && sessionForIntegration) {
+      pushedLink = pushRemoteDebugLink({
+        projectDir: absProject,
+        sessionProjectName: sessionForIntegration.project.name,
+        url: appUrl,
+        title: `${sessionForIntegration.project.name} · Studio 앱 열기`,
+        rdBin: options.rdBin,
+        rdProject: options.rdProject,
       });
     }
 
@@ -605,6 +627,7 @@ export async function startReviewService(
       ok: true,
       localUrl,
       remoteUrl,
+      appUrl,
       port: serverHandle.port,
       transport,
       expiresAt,
@@ -617,6 +640,7 @@ export async function startReviewService(
         ...(d.candidateId ? { candidateId: d.candidateId } : {}),
       })),
       ...(swiftailMeta ? { swiftail: swiftailMeta } : {}),
+      ...(pushedLink ? { pushedLink } : {}),
       ...(remotedebug
         ? {
             reviewId: remotedebug.reviewId,
@@ -641,12 +665,14 @@ export async function startReviewService(
     return {
       localUrl,
       remoteUrl,
+      appUrl,
       port: serverHandle.port,
       transport,
       authToken,
       expiresAt,
       drafts: serverHandle.drafts,
       remotedebug,
+      pushedLink,
       swiftail: swiftailMeta,
       getStatus: serverHandle.getStatus,
       waitForDecision: () => decisionPromise,
