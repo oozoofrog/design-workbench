@@ -99,8 +99,7 @@ struct PersistedHubProjectEntry: Codable, Sendable, Equatable {
     var status: ReviewStatus
     var draftCount: Int
     var updatedAt: String
-    var nodeExecPath: String?
-    var cliScriptPath: String?
+    var cliBinPath: String?
 }
 
 struct StoredTailscaleOAuthConfig: Codable, Sendable, Equatable {

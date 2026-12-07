@@ -87,19 +87,14 @@ enum ConnectionPhase: Equatable, Sendable {
 @MainActor
 @Observable
 final class StudioAppStore {
-    private static let profilesStorageKey = "dev.oozoofrog.design-workbench.studio.profiles.v1"
-
     let clientId: String = "studio-app-\(UUID().uuidString.prefix(8))"
 
     private let defaultClient: StudioServerClient
     private var client: StudioServerClient
-    private let tokenStore: any TokenStoring
-    private let userDefaults: UserDefaults
 
     var connectionPhase: ConnectionPhase = .disconnected
     var isSamplePreview: Bool = false
     var activeTarget: StudioConnectionTarget?
-    var recentProfiles: [ConnectionProfile] = []
 
     var hubHostName: String = ""
     var hubModeEnabled: Bool = false
@@ -185,9 +180,6 @@ final class StudioAppStore {
     var isSubmitting: Bool = false
     var statusBanner: String?
     var actionError: String?
-    var showConnectionSheet: Bool = false
-    var pendingConnectionInput: String = ""
-    var lastIncomingURLString: String = ""
 
     private var connectTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
@@ -196,16 +188,9 @@ final class StudioAppStore {
     private var lastServerRevision: Int = -1
     private var lastSubmittedRevisionAt: Date?
 
-    init(
-        client: StudioServerClient = StudioServerClient(),
-        tokenStore: any TokenStoring = KeychainTokenStore(),
-        userDefaults: UserDefaults = .standard
-    ) {
+    init(client: StudioServerClient = StudioServerClient()) {
         self.defaultClient = client
         self.client = client
-        self.tokenStore = tokenStore
-        self.userDefaults = userDefaults
-        self.recentProfiles = Self.loadProfiles(from: userDefaults)
     }
 
     var selectedCandidate: CandidateDirection? {
@@ -453,7 +438,6 @@ final class StudioAppStore {
 
     private func connectToHubProject(_ project: HubProjectSummary) async {
         stopBackgroundTasks()
-        showConnectionSheet = false
         isSamplePreview = false
         focusedProjectId = project.projectId
         lastFocusedActivity = project.activity
@@ -531,7 +515,7 @@ final class StudioAppStore {
             return
         }
 
-        connect(target: syntheticTarget, preserveHubFocus: true, recordProfileEntry: false)
+        connect(target: syntheticTarget, preserveHubFocus: true)
         #endif
     }
 
@@ -542,7 +526,6 @@ final class StudioAppStore {
     func handleIncomingInput(_ rawInput: String) {
         switch StudioIncomingRoute.classify(rawInput) {
         case .pairingOffer(let offerLink):
-            lastIncomingURLString = ""
             #if os(iOS)
             iosHubClient?.receivePairingInput(offerLink, requireUserConfirmation: true)
             showPairingSheet = true
@@ -565,23 +548,8 @@ final class StudioAppStore {
                 #endif
             }
 
-        case .directServer(let parsed):
-            lastIncomingURLString = parsed.baseURL.absoluteString
-            if let token = parsed.token, !token.isEmpty {
-                connect(target: parsed)
-            } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
-                connect(target: StudioConnectionTarget(baseURL: parsed.baseURL, token: saved))
-            } else if parsed.isLoopbackHost {
-                connect(target: parsed)
-            } else {
-                pendingConnectionInput = parsed.baseURL.absoluteString
-                showConnectionSheet = true
-            }
-
         case .invalid:
-            lastIncomingURLString = rawInput
-            pendingConnectionInput = rawInput
-            showConnectionSheet = true
+            actionError = "지원하지 않는 링크입니다. Mac Design Studio 페어링 QR 또는 프로젝트 링크만 사용할 수 있습니다."
         }
     }
 
@@ -606,42 +574,11 @@ final class StudioAppStore {
         }
     }
 
-    func connect(rawInput: String, tokenOverride: String? = nil) {
-        let trimmedToken = tokenOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = StudioConnectionTarget.parse(rawInput, fallbackToken: trimmedToken) else {
-            actionError = "Enter a valid http(s) or design-workbench:// review URL."
-            return
-        }
-        let resolvedToken = parsed.token ?? tokenStore.loadToken(for: parsed.canonicalKey)
-        let finalTarget = StudioConnectionTarget(baseURL: parsed.baseURL, token: resolvedToken)
-        connect(target: finalTarget)
-    }
-
-    func loadSavedProfile(_ profile: ConnectionProfile) {
-        guard let baseURL = URL(string: profile.baseURLString) else {
-            actionError = "Saved URL is invalid."
-            return
-        }
-        let savedToken = tokenStore.loadToken(for: profile.baseURLString)
-        connect(target: StudioConnectionTarget(baseURL: baseURL, token: savedToken))
-    }
-
-    func forgetProfile(_ profile: ConnectionProfile) {
-        tokenStore.deleteToken(for: profile.baseURLString)
-        recentProfiles.removeAll { $0.id == profile.id }
-        saveProfiles()
-        if activeTarget?.canonicalKey == profile.baseURLString {
-            disconnect()
-        }
-    }
-
     func connect(
         target: StudioConnectionTarget,
-        preserveHubFocus: Bool = false,
-        recordProfileEntry: Bool = true
+        preserveHubFocus: Bool = false
     ) {
         stopBackgroundTasks()
-        showConnectionSheet = false
         isSamplePreview = false
         if !preserveHubFocus {
             client = defaultClient
@@ -650,15 +587,10 @@ final class StudioAppStore {
             lastFocusedActivity = nil
         }
         activeTarget = target
-        lastIncomingURLString = target.baseURL.absoluteString
         lastServerRevision = -1
         actionError = nil
         statusBanner = nil
         connectionPhase = .connecting
-
-        if let token = target.token, !token.isEmpty {
-            tokenStore.saveToken(token, for: target.canonicalKey)
-        }
 
         connectTask = Task { [weak self] in
             guard let self else { return }
@@ -667,9 +599,6 @@ final class StudioAppStore {
                 guard !Task.isCancelled else { return }
                 self.applySessionSnapshot(response, initialLoad: true)
                 self.connectionPhase = .connected
-                if recordProfileEntry {
-                    self.recordProfile(for: response, target: target)
-                }
                 self.startSSEStream(for: target)
             } catch is CancellationError {
                 return
@@ -677,10 +606,6 @@ final class StudioAppStore {
                 guard !Task.isCancelled else { return }
                 if let urlErr = error as? URLError, urlErr.code == .cancelled {
                     return
-                }
-                if case StudioAPIError.unauthorized = error {
-                    self.pendingConnectionInput = target.baseURL.absoluteString
-                    self.showConnectionSheet = true
                 }
                 self.connectionPhase = .failed(error.localizedDescription)
                 self.actionError = error.localizedDescription
@@ -1003,36 +928,6 @@ final class StudioAppStore {
                 }
             }
         }
-    }
-
-    private func recordProfile(for response: StudioSessionResponse, target: StudioConnectionTarget) {
-        let profile = ConnectionProfile(
-            id: target.canonicalKey,
-            name: response.session.project.name,
-            baseURLString: target.canonicalKey,
-            lastConnectedAt: Date(),
-            lastTransport: response.reviewStatus.transport
-        )
-        recentProfiles.removeAll { $0.id == profile.id }
-        recentProfiles.insert(profile, at: 0)
-        if recentProfiles.count > 10 {
-            recentProfiles = Array(recentProfiles.prefix(10))
-        }
-        saveProfiles()
-    }
-
-    private func saveProfiles() {
-        if let data = try? JSONEncoder().encode(recentProfiles) {
-            userDefaults.set(data, forKey: Self.profilesStorageKey)
-        }
-    }
-
-    private static func loadProfiles(from defaults: UserDefaults) -> [ConnectionProfile] {
-        guard let data = defaults.data(forKey: profilesStorageKey),
-              let decoded = try? JSONDecoder().decode([ConnectionProfile].self, from: data) else {
-            return []
-        }
-        return decoded
     }
 
     private static func makeSampleSession() -> SessionSpec {

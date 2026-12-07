@@ -30,8 +30,7 @@ final class MacStudioHub {
         var pid: Int32
         var lastSeenAt: Date
         var cachedSnapshot: StudioSessionResponse?
-        var nodeExecPath: String?
-        var cliScriptPath: String?
+        var cliBinPath: String?
     }
 
     private actor HubStateBackend {
@@ -84,8 +83,7 @@ final class MacStudioHub {
                 pid: req.pid,
                 lastSeenAt: Date(),
                 cachedSnapshot: existing?.cachedSnapshot,
-                nodeExecPath: existing?.nodeExecPath,
-                cliScriptPath: existing?.cliScriptPath
+                cliBinPath: existing?.cliBinPath
             )
             persistCatalogToDisk()
             let list = sortedSummaries()
@@ -141,8 +139,7 @@ final class MacStudioHub {
             for entry in entries {
                 guard !entry.projectId.isEmpty, !entry.projectDir.isEmpty else { continue }
                 if var existing = records[entry.projectId] {
-                    if let n = entry.nodeExecPath { existing.nodeExecPath = n }
-                    if let c = entry.cliScriptPath { existing.cliScriptPath = c }
+                    if let c = entry.cliBinPath { existing.cliBinPath = c }
                     if existing.summary.activity == .idle {
                         existing.summary.projectName = entry.projectName
                         existing.summary.projectSlug = entry.projectSlug
@@ -175,8 +172,7 @@ final class MacStudioHub {
                         pid: 0,
                         lastSeenAt: Date(),
                         cachedSnapshot: nil,
-                        nodeExecPath: entry.nodeExecPath,
-                        cliScriptPath: entry.cliScriptPath
+                        cliBinPath: entry.cliBinPath
                     )
                 }
             }
@@ -187,8 +183,7 @@ final class MacStudioHub {
 
         func registerCatalogEntry(_ entry: PersistedHubProjectEntry) -> [HubProjectSummary] {
             if var existing = records[entry.projectId] {
-                if let n = entry.nodeExecPath { existing.nodeExecPath = n }
-                if let c = entry.cliScriptPath { existing.cliScriptPath = c }
+                if let c = entry.cliBinPath { existing.cliBinPath = c }
                 if existing.summary.activity == .idle {
                     existing.summary.projectName = entry.projectName
                     existing.summary.projectSlug = entry.projectSlug
@@ -221,8 +216,7 @@ final class MacStudioHub {
                     pid: 0,
                     lastSeenAt: Date(),
                     cachedSnapshot: nil,
-                    nodeExecPath: entry.nodeExecPath,
-                    cliScriptPath: entry.cliScriptPath
+                    cliBinPath: entry.cliBinPath
                 )
             }
             persistCatalogToDisk()
@@ -250,8 +244,7 @@ final class MacStudioHub {
                     status: rec.summary.status,
                     draftCount: rec.summary.draftCount,
                     updatedAt: rec.summary.updatedAt,
-                    nodeExecPath: rec.nodeExecPath ?? prev?.nodeExecPath,
-                    cliScriptPath: rec.cliScriptPath ?? prev?.cliScriptPath
+                    cliBinPath: rec.cliBinPath ?? prev?.cliBinPath
                 )
             }
             let sorted = existingByID.values.sorted { $0.updatedAt > $1.updatedAt }
@@ -413,13 +406,14 @@ final class MacStudioHub {
                 return nil
             }
 
-            let nodeCandidates = [
-                rec.nodeExecPath,
-                "/opt/homebrew/bin/node",
-                "/usr/local/bin/node",
-                "/usr/bin/node"
+            // Native Swift `design-workbench` CLI only. Never probe /Volumes/* (TCC removable-volume prompt).
+            let cliCandidates = [
+                rec.cliBinPath,
+                "\(NSHomeDirectory())/.local/bin/design-workbench",
+                "/opt/homebrew/bin/design-workbench",
+                "/usr/local/bin/design-workbench"
             ].compactMap { $0 }.filter { !$0.isEmpty }
-            guard let nodeExec = nodeCandidates.first(where: { candidate in
+            guard let cliBin = cliCandidates.first(where: { candidate in
                 if candidate.hasPrefix("/Volumes/") {
                     return true
                 }
@@ -428,20 +422,13 @@ final class MacStudioHub {
                 return nil
             }
 
-            let cliScript: String
-            if let recordedCLI = rec.cliScriptPath, !recordedCLI.isEmpty {
-                cliScript = recordedCLI
-            } else {
-                cliScript = "/Volumes/eyedisk/develop/plugins/design-workbench/dist/cli.js"
-            }
-
             if let existing = processes[projectId], existing.isRunning {
                 existing.terminate()
             }
 
             let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: nodeExec)
-            proc.arguments = [cliScript, "review", "--project", projectDir, "--transport", "local", "--ttl", "1440"]
+            proc.executableURL = URL(fileURLWithPath: cliBin)
+            proc.arguments = ["review", "--project", projectDir, "--ttl", "1440"]
             proc.currentDirectoryURL = supportRoot
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
@@ -764,8 +751,7 @@ final class MacStudioHub {
                 status: reviewStatus,
                 draftCount: session.drafts?.count ?? 0,
                 updatedAt: ISO8601DateFormatter().string(from: Date()),
-                nodeExecPath: nil,
-                cliScriptPath: nil
+                cliBinPath: nil
             )
             let updated = await backend.registerCatalogEntry(entry)
             self.projects = updated

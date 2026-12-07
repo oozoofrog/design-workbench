@@ -216,7 +216,7 @@ enum StudioSSEEvent: Sendable {
 enum StudioAPIError: LocalizedError, Sendable, Equatable {
     case invalidURL
     case unauthorized
-    case unreachableHost(url: String, isPrivateLan: Bool, underlying: String)
+    case unreachableHost(url: String, underlying: String)
     case httpError(statusCode: Int, message: String)
     case decodingError(String)
 
@@ -225,13 +225,9 @@ enum StudioAPIError: LocalizedError, Sendable, Equatable {
         case .invalidURL:
             "Review server URL is invalid."
         case .unauthorized:
-            "Unauthorized capability token (HTTP 401). Re-copy the link or token from design-workbench review."
-        case let .unreachableHost(url, isPrivateLan, underlying):
-            if isPrivateLan {
-                "로컬 Wi-Fi 주소(\(url))에 연결할 수 없습니다. 외부 네트워크(LTE/5G·다른 Wi-Fi)에서는 Mac에서 --transport cloudflared 로 실행해 주세요. 같은 Wi-Fi라면 iOS 설정에서 로컬 네트워크 권한을 확인하세요."
-            } else {
-                "검토 서버(\(url))에 연결할 수 없습니다: \(underlying)"
-            }
+            "Unauthorized capability token (HTTP 401). Re-pair this device with the Mac Design Studio Hub."
+        case let .unreachableHost(url, underlying):
+            "검토 서버(\(url))에 연결할 수 없습니다: \(underlying)"
         case let .httpError(statusCode, message):
             "Server error (HTTP \(statusCode)): \(message)"
         case let .decodingError(detail):
@@ -274,7 +270,6 @@ struct StudioServerClient: Sendable {
             if unreachableCodes.contains(urlError.code) {
                 throw StudioAPIError.unreachableHost(
                     url: target.baseURL.absoluteString,
-                    isPrivateLan: target.isPrivateLanIP,
                     underlying: urlError.localizedDescription
                 )
             }
@@ -282,7 +277,6 @@ struct StudioServerClient: Sendable {
         } catch let pairingError as StudioClientPairingError {
             throw StudioAPIError.unreachableHost(
                 url: target.baseURL.absoluteString,
-                isPrivateLan: false,
                 underlying: pairingError.localizedDescription
             )
         }
