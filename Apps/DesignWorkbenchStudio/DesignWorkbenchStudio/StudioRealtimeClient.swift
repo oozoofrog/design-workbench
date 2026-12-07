@@ -62,6 +62,7 @@ enum StudioSSEEvent: Sendable {
 enum StudioAPIError: LocalizedError, Sendable, Equatable {
     case invalidURL
     case unauthorized
+    case unreachableHost(url: String, isPrivateLan: Bool, underlying: String)
     case httpError(statusCode: Int, message: String)
     case decodingError(String)
 
@@ -71,6 +72,12 @@ enum StudioAPIError: LocalizedError, Sendable, Equatable {
             "Review server URL is invalid."
         case .unauthorized:
             "Unauthorized capability token (HTTP 401). Re-copy the link or token from design-workbench review."
+        case let .unreachableHost(url, isPrivateLan, underlying):
+            if isPrivateLan {
+                "로컬 Wi-Fi 주소(\(url))에 연결할 수 없습니다. 외부 네트워크(LTE/5G·다른 Wi-Fi)에서는 Mac에서 --transport cloudflared 로 실행해 주세요. 같은 Wi-Fi라면 iOS 설정에서 로컬 네트워크 권한을 확인하세요."
+            } else {
+                "검토 서버(\(url))에 연결할 수 없습니다: \(underlying)"
+            }
         case let .httpError(statusCode, message):
             "Server error (HTTP \(statusCode)): \(message)"
         case let .decodingError(detail):
@@ -95,10 +102,35 @@ struct StudioServerClient: Sendable {
     }
 
     func fetchSession(target: StudioConnectionTarget) async throws -> StudioSessionResponse {
-        let request = try makeRequest(target: target, path: "/api/session", method: "GET")
-        let (data, response) = try await session.data(for: request)
-        try validateHTTPResponse(response, data: data)
-        return try decodeJSON(StudioSessionResponse.self, from: data)
+        var request = try makeRequest(target: target, path: "/api/session", method: "GET")
+        request.timeoutInterval = 10
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTPResponse(response, data: data)
+            return try decodeJSON(StudioSessionResponse.self, from: data)
+        } catch let apiError as StudioAPIError {
+            throw apiError
+        } catch let urlError as URLError {
+            if urlError.code == .cancelled {
+                throw CancellationError()
+            }
+            let unreachableCodes: Set<URLError.Code> = [
+                .timedOut,
+                .cannotFindHost,
+                .cannotConnectToHost,
+                .networkConnectionLost,
+                .dnsLookupFailed,
+                .notConnectedToInternet,
+            ]
+            if unreachableCodes.contains(urlError.code) {
+                throw StudioAPIError.unreachableHost(
+                    url: target.baseURL.absoluteString,
+                    isPrivateLan: target.isPrivateLanIP,
+                    underlying: urlError.localizedDescription
+                )
+            }
+            throw urlError
+        }
     }
 
     func postLiveState(

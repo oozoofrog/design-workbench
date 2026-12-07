@@ -296,12 +296,19 @@ async function spawnCloudflaredTunnel(
   );
 }
 
+class SwiftailLoginRequiredError extends Error {
+  constructor(public readonly loginUrl: string) {
+    super(`Swiftail login required: ${loginUrl}`);
+  }
+}
+
 async function spawnSwiftailBridge(
   bin: string,
   localOrigin: string,
   hostname: string,
   timeoutMs: number,
   loginTimeoutMs: number,
+  abortOnNeedsLogin: boolean,
   onEvent?: (event: SwiftailBridgeEvent) => void,
 ): Promise<{ child: ChildProcess; publicUrl: string; owner?: string }> {
   const child = spawn(
@@ -366,19 +373,31 @@ async function spawnSwiftailBridge(
       if (!ev) {
         return;
       }
-      onEvent?.(ev);
-      if (ev.event === "needs_login" || ev.event === "needs_approval") {
+      if (ev.event === "needs_login") {
+        if (abortOnNeedsLogin) {
+          finishReject(new SwiftailLoginRequiredError(ev.loginUrl));
+          return;
+        }
+        onEvent?.(ev);
+        if (loginTimeoutMs > activeTimeoutMs) {
+          armTimer(loginTimeoutMs);
+        }
+      } else if (ev.event === "needs_approval") {
+        onEvent?.(ev);
         if (loginTimeoutMs > activeTimeoutMs) {
           armTimer(loginTimeoutMs);
         }
       } else if (ev.event === "waiting_certificate") {
+        onEvent?.(ev);
         const certMs = Math.max(activeTimeoutMs, 180_000);
         if (certMs > activeTimeoutMs) {
           armTimer(certMs);
         }
       } else if (ev.event === "ready") {
+        onEvent?.(ev);
         finishResolve(ev.url, ev.owner);
       } else if (ev.event === "error") {
+        onEvent?.(ev);
         finishReject(new Error(`Swiftail bridge error: ${ev.message}`));
       }
     };
@@ -559,29 +578,56 @@ export async function startReviewService(
     let swiftailMeta: SwiftailMeta | null = null;
 
     if (transport === "swiftail" && swiftailBin) {
+      const canFallbackToCloudflared =
+        requestedTransport === "auto" && Boolean(cloudflaredBin);
       const baseTimeoutMs = options.swiftailTimeoutMs ?? 60_000;
       const loginTimeoutMs =
         options.swiftailLoginTimeoutMs ?? Math.max(baseTimeoutMs, 300_000);
-      const sw = await spawnSwiftailBridge(
-        swiftailBin,
-        localOrigin,
-        options.swiftailHostname ?? "design-workbench-mac",
-        baseTimeoutMs,
-        loginTimeoutMs,
-        options.onSwiftailEvent,
-      );
-      tunnelChild = sw.child;
-      remoteBaseUrl = sw.publicUrl;
-      swiftailMeta = {
-        url: sw.publicUrl,
-        ...(sw.owner ? { owner: sw.owner } : {}),
-      };
-      serverHandle.setSwiftailMeta(swiftailMeta);
-      tunnelChild.once("exit", () => {
-        if (!closed) {
-          tunnelChild = null;
+      try {
+        const sw = await spawnSwiftailBridge(
+          swiftailBin,
+          localOrigin,
+          options.swiftailHostname ?? "design-workbench-mac",
+          baseTimeoutMs,
+          loginTimeoutMs,
+          canFallbackToCloudflared,
+          options.onSwiftailEvent,
+        );
+        tunnelChild = sw.child;
+        remoteBaseUrl = sw.publicUrl;
+        swiftailMeta = {
+          url: sw.publicUrl,
+          ...(sw.owner ? { owner: sw.owner } : {}),
+        };
+        serverHandle.setSwiftailMeta(swiftailMeta);
+        tunnelChild.once("exit", () => {
+          if (!closed) {
+            tunnelChild = null;
+          }
+        });
+      } catch (err) {
+        if (err instanceof SwiftailLoginRequiredError && cloudflaredBin) {
+          options.onWarning?.(
+            "[swiftail] Tailscale login not configured yet; falling back to cloudflared HTTPS tunnel (use --transport swiftail to log in).",
+          );
+          transport = "cloudflared";
+          serverHandle.setTransport("cloudflared");
+          const tun = await spawnCloudflaredTunnel(
+            cloudflaredBin,
+            localOrigin,
+            options.tunnelTimeoutMs ?? 15_000,
+          );
+          tunnelChild = tun.child;
+          remoteBaseUrl = tun.publicUrl;
+          tunnelChild.once("exit", () => {
+            if (!closed) {
+              tunnelChild = null;
+            }
+          });
+        } else {
+          throw err;
         }
-      });
+      }
     } else if (transport === "cloudflared" && cloudflaredBin) {
       const tun = await spawnCloudflaredTunnel(
         cloudflaredBin,

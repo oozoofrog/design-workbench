@@ -166,7 +166,9 @@ final class StudioAppStore {
     var actionError: String?
     var showConnectionSheet: Bool = false
     var pendingConnectionInput: String = ""
+    var lastIncomingURLString: String = ""
 
+    private var connectTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var pushDebounceTask: Task<Void, Never>?
     private var isApplyingRemoteState: Bool = false
@@ -234,10 +236,12 @@ final class StudioAppStore {
 
     func handleIncomingURL(_ url: URL) {
         guard let parsed = StudioConnectionTarget.parse(url.absoluteString) else {
+            lastIncomingURLString = url.absoluteString
             pendingConnectionInput = url.absoluteString
             showConnectionSheet = true
             return
         }
+        lastIncomingURLString = parsed.baseURL.absoluteString
         if let token = parsed.token, !token.isEmpty {
             connect(target: parsed)
         } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
@@ -279,8 +283,10 @@ final class StudioAppStore {
 
     func connect(target: StudioConnectionTarget) {
         stopBackgroundTasks()
+        showConnectionSheet = false
         isSamplePreview = false
         activeTarget = target
+        lastIncomingURLString = target.baseURL.absoluteString
         lastServerRevision = -1
         actionError = nil
         statusBanner = nil
@@ -290,22 +296,40 @@ final class StudioAppStore {
             tokenStore.saveToken(token, for: target.canonicalKey)
         }
 
-        Task {
+        connectTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                let response = try await client.fetchSession(target: target)
-                applySessionSnapshot(response, initialLoad: true)
-                connectionPhase = .connected
-                recordProfile(for: response, target: target)
-                startSSEStream(for: target)
+                let response = try await self.client.fetchSession(target: target)
+                guard !Task.isCancelled else { return }
+                self.applySessionSnapshot(response, initialLoad: true)
+                self.connectionPhase = .connected
+                self.recordProfile(for: response, target: target)
+                self.startSSEStream(for: target)
+            } catch is CancellationError {
+                return
             } catch {
-                if case StudioAPIError.unauthorized = error {
-                    pendingConnectionInput = target.baseURL.absoluteString
-                    showConnectionSheet = true
+                guard !Task.isCancelled else { return }
+                if let urlErr = error as? URLError, urlErr.code == .cancelled {
+                    return
                 }
-                connectionPhase = .failed(error.localizedDescription)
-                actionError = error.localizedDescription
+                if case StudioAPIError.unauthorized = error {
+                    self.pendingConnectionInput = target.baseURL.absoluteString
+                    self.showConnectionSheet = true
+                }
+                self.connectionPhase = .failed(error.localizedDescription)
+                self.actionError = error.localizedDescription
             }
         }
+    }
+
+    func cancelConnection() {
+        connectTask?.cancel()
+        connectTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        connectionPhase = .disconnected
+        actionError = nil
+        statusBanner = "Connection cancelled."
     }
 
     func disconnect() {
@@ -423,6 +447,8 @@ final class StudioAppStore {
     }
 
     private func stopBackgroundTasks() {
+        connectTask?.cancel()
+        connectTask = nil
         streamTask?.cancel()
         streamTask = nil
         pushDebounceTask?.cancel()

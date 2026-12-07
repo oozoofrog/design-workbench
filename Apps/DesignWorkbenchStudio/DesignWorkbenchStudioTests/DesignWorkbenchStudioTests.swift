@@ -250,6 +250,35 @@ struct DesignWorkbenchStudioTests {
         store.dials.density = 72
         #expect(store.dials.density == 72)
     }
+
+    @Test @MainActor func handleIncomingDeepLinkTransitionsToConnectingAndSupportsCancel() {
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockStudioURLProtocol.self]
+        MockStudioURLProtocol.setNextResponse(statusCode: 500, data: Data("{}".utf8))
+        let client = StudioServerClient(session: URLSession(configuration: config))
+
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        store.showConnectionSheet = true
+
+        let encoded = "http://172.30.1.99:51424/?t=tok_live"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encoded)")!)
+
+        #expect(store.connectionPhase == .connecting)
+        #expect(store.showConnectionSheet == false)
+        #expect(store.activeTarget?.baseURL.absoluteString == "http://172.30.1.99:51424")
+        #expect(store.activeTarget?.isPrivateLanIP == true)
+        #expect(store.lastIncomingURLString == "http://172.30.1.99:51424")
+
+        store.cancelConnection()
+        #expect(store.connectionPhase == .disconnected)
+        #expect(store.actionError == nil)
+    }
 }
 
 private final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {

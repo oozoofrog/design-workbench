@@ -739,7 +739,7 @@ setInterval(() => {}, 1000);
   try {
     service = await startReviewService({
       projectDir: dir,
-      transport: "auto",
+      transport: "swiftail",
       swiftailBin: mockSw,
       swiftailHostname: "custom-dw",
       swiftailTimeoutMs: 5000,
@@ -1162,7 +1162,7 @@ exec "${process.execPath}" -e '
 console.log(JSON.stringify({ event: "needs_login", loginUrl: "https://login.tailscale.com/a/mock-login" }));
 setTimeout(() => {
   console.log(JSON.stringify({ event: "ready", url: "https://dw-resilient.tail0001.ts.net", owner: "owner@example.com" }));
-}, 700);
+}, 1500);
 process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 1000);
 ' -- "$@"
@@ -1178,8 +1178,8 @@ setInterval(() => {}, 1000);
       projectDir: dir,
       transport: "swiftail",
       swiftailBin: mockSw,
-      swiftailTimeoutMs: 500,
-      swiftailLoginTimeoutMs: 2500,
+      swiftailTimeoutMs: 1200,
+      swiftailLoginTimeoutMs: 4000,
       onSwiftailEvent: (ev) => swiftailEvents.push(ev.event),
       remotedebug: true,
       pushAppLink: true,
@@ -1237,6 +1237,62 @@ setInterval(() => {}, 1000);
     assert.ok(html.includes('id="openStudioAppTrigger"'));
     assert.ok(html.includes('id="openStudioAppDirectLink"'));
     assert.ok(html.includes('id="studioAppQrImg"'));
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+test("transport auto falls back from unauthenticated swiftail (needs_login) to cloudflared HTTPS tunnel", async () => {
+  const dir = initTempProject("dw-auto-fallback-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-fallback-"));
+  const mockSw = path.join(mockBinDir, "design-workbench-swiftail");
+  const mockCf = path.join(mockBinDir, "cloudflared");
+
+  fs.writeFileSync(
+    mockSw,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+console.log(JSON.stringify({ event: "needs_login", loginUrl: "https://login.tailscale.com/a/mock-unauth" }));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  fs.writeFileSync(
+    mockCf,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+console.error("INF +--------------------------------------------------------------------------------------------+");
+console.error("INF |  https://fallback-tunnel.trycloudflare.com                                                 |");
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const warnings: string[] = [];
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "auto",
+      swiftailBin: mockSw,
+      cloudflaredBin: mockCf,
+      tunnelTimeoutMs: 5000,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    assert.equal(service.transport, "cloudflared");
+    assert.ok(service.remoteUrl.startsWith("https://fallback-tunnel.trycloudflare.com/?t="));
+    assert.equal(service.getStatus().transport, "cloudflared");
+    assert.ok(warnings.some((w) => w.includes("falling back to cloudflared")));
   } finally {
     if (service) {
       await service.close();

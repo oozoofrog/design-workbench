@@ -416,6 +416,18 @@ struct StudioConnectionTarget: Sendable, Equatable, Hashable {
         baseURL.absoluteString
     }
 
+    var isPrivateLanIP: Bool {
+        guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasSuffix(".local") { return true }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        let (a, b) = (parts[0], parts[1])
+        if a == 10 { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
+        return false
+    }
+
     static func parse(_ rawInput: String, fallbackToken: String? = nil) -> StudioConnectionTarget? {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

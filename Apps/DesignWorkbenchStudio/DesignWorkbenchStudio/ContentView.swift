@@ -32,6 +32,11 @@ struct ContentView: View {
                 store.connect(rawInput: scanned)
             }
         }
+        .onChange(of: store.lastIncomingURLString) { _, newValue in
+            if !newValue.isEmpty {
+                quickConnectURL = newValue
+            }
+        }
     }
 
     @ViewBuilder
@@ -109,7 +114,30 @@ struct ContentView: View {
 
     @ViewBuilder
     private var statusBanners: some View {
-        if let err = store.actionError {
+        if store.connectionPhase == .connecting {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connecting to \(store.activeTarget?.baseURL.absoluteString ?? "review server")...")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    if store.activeTarget?.isPrivateLanIP == true {
+                        Text("Local Wi-Fi address. Remotely (LTE/5G), launch with --transport cloudflared.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Cancel") {
+                    store.cancelConnection()
+                }
+                .font(.caption.weight(.medium))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.quaternary.opacity(0.6))
+        } else if let err = store.actionError {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
@@ -196,13 +224,46 @@ struct ContentView: View {
                                 store.connect(rawInput: quickConnectURL)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(StudioConnectionTarget.parse(quickConnectURL) == nil)
+                            .disabled(StudioConnectionTarget.parse(quickConnectURL) == nil || store.connectionPhase == .connecting)
                         }
 
-                        if case let .failed(msg) = store.connectionPhase {
+                        if store.connectionPhase == .connecting {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Connecting to \(store.activeTarget?.baseURL.absoluteString ?? quickConnectURL)...")
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button("Cancel") {
+                                        store.cancelConnection()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                                if store.activeTarget?.isPrivateLanIP == true {
+                                    Text("Local Wi-Fi address. If connecting remotely (LTE/5G or external Wi-Fi), run design-workbench review --transport cloudflared.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(10)
+                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                        } else if case let .failed(msg) = store.connectionPhase {
                             Text(msg)
                                 .font(.caption)
                                 .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if let err = store.actionError {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if let banner = store.statusBanner {
+                            Text(banner)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }

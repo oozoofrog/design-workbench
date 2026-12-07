@@ -112,6 +112,7 @@ export interface StudioServerHandle {
   getStatus: () => ReviewStatusSnapshot;
   setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => void;
   setSwiftailMeta: (meta: SwiftailMeta | null) => void;
+  setTransport: (transport: ReviewTransport) => void;
   setConnectUrls: (urls: { remoteUrl: string; appUrl: string }) => void;
   markExpired: () => void;
   close: () => Promise<void>;
@@ -1442,6 +1443,10 @@ export async function startStudioServer(
     },
     setSwiftailMeta: (meta: SwiftailMeta | null) => {
       statusSnapshot.swiftail = meta;
+      persistStatus();
+    },
+    setTransport: (nextTransport: ReviewTransport) => {
+      statusSnapshot.transport = nextTransport;
       persistStatus();
     },
     setConnectUrls: (urls: { remoteUrl: string; appUrl: string }) => {
