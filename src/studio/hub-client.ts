@@ -643,18 +643,143 @@ export async function reloadMacHubProjects(
   return Boolean(reply && reply.statusCode === 200);
 }
 
-/** Ask the local Mac Studio Hub to wake a registered idle project server on demand. */
+export interface HubLocalProjectSummary {
+  projectId: string;
+  activity: "live" | "idle";
+  localPort?: number | null;
+  status?: string;
+  round?: number;
+  draftCount?: number;
+}
+
+export interface WakeMacHubProjectOptions {
+  projectId: string;
+  projectDir?: string;
+  draftPaths?: string[];
+  cliScriptPath?: string;
+  ttlMinutes?: number;
+  timeoutMs?: number;
+}
+
+export interface WakeMacHubProjectResult {
+  port: number;
+  pid: number | null;
+  alreadyLive: boolean;
+}
+
+/** Query the local Mac Studio Hub's live and idle project catalog. */
+export async function listMacHubProjects(
+  conn: MacHubConnection,
+  timeoutMs = 1500,
+): Promise<HubLocalProjectSummary[] | null> {
+  const reply = await localHubRequest(
+    conn.discovery.port,
+    conn.discovery.hubToken,
+    "GET",
+    "/v1/local/projects",
+    undefined,
+    timeoutMs,
+  );
+  if (!reply || reply.statusCode !== 200) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(reply.bodyText) as {
+      ok?: boolean;
+      projects?: HubLocalProjectSummary[];
+    };
+    if (Array.isArray(parsed?.projects)) {
+      return parsed.projects;
+    }
+  } catch {
+    // Ignore malformed responses from local hub.
+  }
+  return null;
+}
+
+/** Ensure a registered project server is live via idempotent check, CLI detached spawn, or Hub wake fallback. */
 export async function wakeMacHubProject(
   conn: MacHubConnection,
-  projectId: string,
-  timeoutMs = 10000,
-): Promise<number | null> {
+  options: WakeMacHubProjectOptions,
+): Promise<WakeMacHubProjectResult | null> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const findLivePort = (projects: HubLocalProjectSummary[] | null): number | null => {
+    const match = projects?.find((p) => p.projectId === options.projectId);
+    if (
+      match &&
+      match.activity === "live" &&
+      typeof match.localPort === "number" &&
+      Number.isInteger(match.localPort) &&
+      match.localPort > 0
+    ) {
+      return match.localPort;
+    }
+    return null;
+  };
+
+  const initialPort = findLivePort(await listMacHubProjects(conn));
+  if (initialPort !== null) {
+    return { port: initialPort, pid: null, alreadyLive: true };
+  }
+
+  const cliScript = options.cliScriptPath ?? resolveDefaultCliScriptPath();
+  if (options.projectDir && cliScript && fs.existsSync(cliScript)) {
+    const ttlMinutes = options.ttlMinutes ?? 1440;
+    const childArgs = [
+      cliScript,
+      "review",
+      "--project",
+      path.resolve(options.projectDir),
+      "--transport",
+      "local",
+      "--ttl",
+      String(ttlMinutes),
+    ];
+    for (const draft of options.draftPaths ?? []) {
+      childArgs.push("--draft", draft);
+    }
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DESIGN_WORKBENCH_HUB_DIR: conn.stateDir,
+    };
+    delete env.NODE_TEST_CONTEXT;
+
+    let spawnedPid: number | null = null;
+    try {
+      const child = spawn(process.execPath, childArgs, {
+        detached: true,
+        stdio: "ignore",
+        env,
+      });
+      spawnedPid = child.pid ?? null;
+      child.unref();
+    } catch {
+      spawnedPid = null;
+    }
+
+    if (spawnedPid !== null) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const livePort = findLivePort(await listMacHubProjects(conn));
+        if (livePort !== null) {
+          return { port: livePort, pid: spawnedPid, alreadyLive: false };
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      try {
+        process.kill(spawnedPid, "SIGTERM");
+      } catch {
+        // Ignore already-exited child process.
+      }
+    }
+  }
+
   const reply = await localHubRequest(
     conn.discovery.port,
     conn.discovery.hubToken,
     "POST",
     "/v1/local/projects/wake",
-    { projectId },
+    { projectId: options.projectId },
     timeoutMs,
   );
   if (!reply || reply.statusCode !== 200) {
@@ -668,7 +793,7 @@ export async function wakeMacHubProject(
       Number.isInteger(parsed.port) &&
       parsed.port > 0
     ) {
-      return parsed.port;
+      return { port: parsed.port, pid: null, alreadyLive: false };
     }
   } catch {
     // Ignore malformed responses from local hub.

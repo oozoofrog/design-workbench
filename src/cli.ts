@@ -40,7 +40,7 @@ Usage:
   design-workbench init [--project <dir>] [--example]
   design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json]
   design-workbench review [--project <dir>] [--draft <paths...>] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json] [--open]
-  design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--json]
+  design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--ttl <minutes>] [--json]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -679,6 +679,7 @@ async function run(): Promise<void> {
     if (sub === "register" || sub === "wake") {
       const drafts = parseMultiFlag(args, "--draft");
       const shouldWake = sub === "wake" || args.includes("--wake");
+      const ttlMinutes = args.includes("--ttl") ? parseTtlFlag(args) : 1440;
       const entry = upsertPersistedHubProject({
         projectDir,
         draftPaths: drafts,
@@ -687,10 +688,19 @@ async function run(): Promise<void> {
       })!;
       const hubConn = await ensureMacHubRunning();
       const reloaded = hubConn ? await reloadMacHubProjects(hubConn) : false;
-      const wokePort =
+      const wakeRes =
         shouldWake && hubConn
-          ? await wakeMacHubProject(hubConn, entry.projectId)
+          ? await wakeMacHubProject(hubConn, {
+              projectId: entry.projectId,
+              projectDir,
+              draftPaths: drafts,
+              cliScriptPath: __filename,
+              ttlMinutes,
+            })
           : null;
+      const wokePort = wakeRes?.port ?? null;
+      const wokePid = wakeRes?.pid ?? null;
+      const alreadyLive = wakeRes?.alreadyLive ?? false;
       if (shouldWake && wokePort === null) {
         throw new Error(
           hubConn
@@ -705,6 +715,8 @@ async function run(): Promise<void> {
               ok: true,
               reloaded,
               wokePort,
+              wokePid,
+              alreadyLive,
               project: entry,
               hub: hubConn
                 ? {
@@ -726,7 +738,7 @@ async function run(): Promise<void> {
       );
       if (hubConn) {
         console.log(
-          `Mac Studio Hub: ${hubConn.status.hostName} (reloaded=${String(reloaded)}, node=${hubConn.status.nodeState}, peers=${hubConn.status.pairedPeerCount}${wokePort !== null ? `, wokePort=${wokePort}` : ""})`,
+          `Mac Studio Hub: ${hubConn.status.hostName} (reloaded=${String(reloaded)}, node=${hubConn.status.nodeState}, peers=${hubConn.status.pairedPeerCount}${wokePort !== null ? `, wokePort=${wokePort}, alreadyLive=${String(alreadyLive)}` : ""})`,
         );
       } else {
         console.log(

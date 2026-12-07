@@ -1405,6 +1405,7 @@ async function startMockMacHubServer(opts: {
   const hubToken = "mock-hub-secret-token";
   const registrations: Array<Record<string, unknown>> = [];
   const unregistrations: Array<Record<string, unknown>> = [];
+  const activeRegistrations = new Map<string, Record<string, unknown>>();
   let reloadCount = 0;
   const wokenProjectIds: string[] = [];
 
@@ -1439,14 +1440,30 @@ async function startMockMacHubServer(opts: {
       res.end(JSON.stringify(statusPayload));
       return;
     }
+    if (req.method === "GET" && req.url === "/v1/local/projects") {
+      const projects = Array.from(activeRegistrations.values()).map((r) => ({
+        projectId: r.projectId,
+        activity: "live",
+        localPort: r.port,
+      }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, projects }));
+      return;
+    }
     if (req.method === "POST" && req.url === "/v1/local/sessions") {
       registrations.push(parsedBody);
+      if (typeof parsedBody.projectId === "string") {
+        activeRegistrations.set(parsedBody.projectId, parsedBody);
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, projectId: parsedBody.projectId }));
       return;
     }
     if (req.method === "POST" && req.url === "/v1/local/sessions/unregister") {
       unregistrations.push(parsedBody);
+      if (typeof parsedBody.projectId === "string") {
+        activeRegistrations.delete(parsedBody.projectId);
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -1701,9 +1718,10 @@ test("hub catalog: upsertPersistedHubProject and CLI hub register write 0600 pro
   const dir = initTempProject("dw-hub-catalog-");
   const mockHub = await startMockMacHubServer({ pairedPeerCount: 1 });
   const expectedProjectId = computeHubProjectId(dir);
+  let spawnedPid: number | null = null;
 
-  try {
-    const cliRun = await new Promise<{
+  const runHubRegisterWake = () =>
+    new Promise<{
       status: number | null;
       stdout: string;
       stderr: string;
@@ -1730,22 +1748,51 @@ test("hub catalog: upsertPersistedHubProject and CLI hub register write 0600 pro
       child.on("error", reject);
       child.on("close", (status) => resolve({ status, stdout, stderr }));
     });
+
+  try {
+    const cliRun = await runHubRegisterWake();
     assert.equal(cliRun.status, 0, cliRun.stderr);
 
     const parsedOut = JSON.parse(cliRun.stdout) as {
       ok: boolean;
       reloaded: boolean;
       wokePort: number | null;
+      wokePid: number | null;
+      alreadyLive: boolean;
       project: { projectId: string; projectSlug: string; round: number };
       hub: { hostName: string } | null;
     };
+    spawnedPid = parsedOut.wokePid;
     assert.equal(parsedOut.ok, true);
     assert.equal(parsedOut.reloaded, true);
-    assert.equal(parsedOut.wokePort, 49999);
+    assert.ok(typeof parsedOut.wokePort === "number" && parsedOut.wokePort > 0);
+    assert.ok(typeof parsedOut.wokePid === "number" && parsedOut.wokePid > 0);
+    assert.equal(parsedOut.alreadyLive, false);
     assert.equal(parsedOut.project.projectId, expectedProjectId);
     assert.equal(parsedOut.hub?.hostName, "Mock Studio Mac");
     assert.equal(mockHub.getReloadCount(), 1);
-    assert.deepEqual(mockHub.getWokenProjectIds(), [expectedProjectId]);
+
+    const healthUnauth = await fetch(`http://127.0.0.1:${parsedOut.wokePort}/api/health`);
+    assert.equal(healthUnauth.status, 401);
+    const regToken = mockHub.registrations[0]?.authToken;
+    assert.ok(typeof regToken === "string" && regToken.length > 0);
+    const healthRes = await fetch(`http://127.0.0.1:${parsedOut.wokePort}/api/health`, {
+      headers: { Authorization: `Bearer ${regToken}` },
+    });
+    assert.equal(healthRes.status, 200);
+
+    const secondRun = await runHubRegisterWake();
+    assert.equal(secondRun.status, 0, secondRun.stderr);
+    const secondOut = JSON.parse(secondRun.stdout) as {
+      ok: boolean;
+      wokePort: number | null;
+      wokePid: number | null;
+      alreadyLive: boolean;
+    };
+    assert.equal(secondOut.ok, true);
+    assert.equal(secondOut.alreadyLive, true);
+    assert.equal(secondOut.wokePort, parsedOut.wokePort);
+    assert.equal(secondOut.wokePid, null);
 
     const projectsPath = path.join(mockHub.hubStateDir, "projects.json");
     assert.ok(fs.existsSync(projectsPath));
@@ -1764,6 +1811,14 @@ test("hub catalog: upsertPersistedHubProject and CLI hub register write 0600 pro
     assert.equal(updated?.status, "rejected");
     assert.equal(readPersistedHubProjects(mockHub.hubStateDir).length, 1);
   } finally {
+    if (spawnedPid !== null) {
+      try {
+        process.kill(spawnedPid, "SIGTERM");
+      } catch {
+        // Ignore already-exited daemon process.
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
     await mockHub.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

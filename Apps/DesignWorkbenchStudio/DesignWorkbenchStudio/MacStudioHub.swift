@@ -139,55 +139,31 @@ final class MacStudioHub {
                 return sortedSummaries()
             }
             for entry in entries {
-                let projectURL = URL(fileURLWithPath: entry.projectDir, isDirectory: true)
-                let sessionURL = projectURL.appendingPathComponent(".design-env/session.json")
-                guard FileManager.default.fileExists(atPath: sessionURL.path) else { continue }
-
-                var resolvedName = entry.projectName
-                var resolvedSlug = entry.projectSlug
-                var resolvedRound = entry.round
-                var resolvedDrafts = entry.draftCount
-                if let sessionData = try? Data(contentsOf: sessionURL),
-                   let session = try? JSONDecoder().decode(SessionSpec.self, from: sessionData) {
-                    resolvedName = session.project.name
-                    resolvedSlug = session.project.slug
-                    resolvedRound = session.round
-                    if let declaredDrafts = session.drafts {
-                        resolvedDrafts = max(entry.draftCount, declaredDrafts.count)
-                    }
-                }
-
-                var resolvedStatus = entry.status
-                let reviewSessionURL = projectURL.appendingPathComponent(".design-env/review-session.json")
-                if let rsData = try? Data(contentsOf: reviewSessionURL),
-                   let rs = try? JSONDecoder().decode(ReviewStatusSnapshot.self, from: rsData) {
-                    resolvedStatus = rs.status
-                }
-
+                guard !entry.projectId.isEmpty, !entry.projectDir.isEmpty else { continue }
                 if var existing = records[entry.projectId] {
                     if let n = entry.nodeExecPath { existing.nodeExecPath = n }
                     if let c = entry.cliScriptPath { existing.cliScriptPath = c }
                     if existing.summary.activity == .idle {
-                        existing.summary.projectName = resolvedName
-                        existing.summary.projectSlug = resolvedSlug
+                        existing.summary.projectName = entry.projectName
+                        existing.summary.projectSlug = entry.projectSlug
                         existing.summary.projectDir = entry.projectDir
-                        existing.summary.round = resolvedRound
-                        existing.summary.status = resolvedStatus
-                        existing.summary.draftCount = resolvedDrafts
+                        existing.summary.round = entry.round
+                        existing.summary.status = entry.status
+                        existing.summary.draftCount = entry.draftCount
                         existing.summary.updatedAt = max(existing.summary.updatedAt, entry.updatedAt)
                     }
                     records[entry.projectId] = existing
                 } else {
                     let summary = HubProjectSummary(
                         projectId: entry.projectId,
-                        projectName: resolvedName,
-                        projectSlug: resolvedSlug,
+                        projectName: entry.projectName,
+                        projectSlug: entry.projectSlug,
                         projectDir: entry.projectDir,
                         transport: .hub,
-                        status: resolvedStatus,
-                        round: resolvedRound,
+                        status: entry.status,
+                        round: entry.round,
                         activity: .idle,
-                        draftCount: resolvedDrafts,
+                        draftCount: entry.draftCount,
                         updatedAt: entry.updatedAt,
                         expiresAt: nil,
                         localPort: nil,
@@ -433,9 +409,7 @@ final class MacStudioHub {
             }
 
             let projectDir = rec.summary.projectDir
-            let sessionURL = URL(fileURLWithPath: projectDir, isDirectory: true)
-                .appendingPathComponent(".design-env/session.json")
-            guard FileManager.default.fileExists(atPath: sessionURL.path) else {
+            guard !projectDir.isEmpty else {
                 return nil
             }
 
@@ -444,17 +418,21 @@ final class MacStudioHub {
                 "/opt/homebrew/bin/node",
                 "/usr/local/bin/node",
                 "/usr/bin/node"
-            ].compactMap { $0 }
-            guard let nodeExec = nodeCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            ].compactMap { $0 }.filter { !$0.isEmpty }
+            guard let nodeExec = nodeCandidates.first(where: { candidate in
+                if candidate.hasPrefix("/Volumes/") {
+                    return true
+                }
+                return FileManager.default.isExecutableFile(atPath: candidate)
+            }) else {
                 return nil
             }
 
-            let cliCandidates = [
-                rec.cliScriptPath,
-                "/Volumes/eyedisk/develop/plugins/design-workbench/dist/cli.js"
-            ].compactMap { $0 }
-            guard let cliScript = cliCandidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
-                return nil
+            let cliScript: String
+            if let recordedCLI = rec.cliScriptPath, !recordedCLI.isEmpty {
+                cliScript = recordedCLI
+            } else {
+                cliScript = "/Volumes/eyedisk/develop/plugins/design-workbench/dist/cli.js"
             }
 
             if let existing = processes[projectId], existing.isRunning {
@@ -463,8 +441,8 @@ final class MacStudioHub {
 
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: nodeExec)
-            proc.arguments = [cliScript, "review", "--project", projectDir, "--transport", "local", "--ttl", "120"]
-            proc.currentDirectoryURL = URL(fileURLWithPath: projectDir, isDirectory: true)
+            proc.arguments = [cliScript, "review", "--project", projectDir, "--transport", "local", "--ttl", "1440"]
+            proc.currentDirectoryURL = supportRoot
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
@@ -491,6 +469,10 @@ final class MacStudioHub {
                     break
                 }
             }
+            if proc.isRunning {
+                proc.terminate()
+            }
+            processes.removeValue(forKey: projectId)
             return nil
         }
     }
@@ -978,6 +960,11 @@ final class MacStudioHub {
                     updatedAt: ISO8601DateFormatter().string(from: Date())
                 )
                 try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(statusCode: 200, reason: "OK", jsonObject: resp)))
+
+            case ("GET", "/v1/local/projects"):
+                let list = await backend.sortedSummaries()
+                struct LocalProjectsReply: Encodable { let ok = true; let projects: [HubProjectSummary] }
+                try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(statusCode: 200, reason: "OK", jsonObject: LocalProjectsReply(projects: list))))
 
             case ("POST", "/v1/local/sessions"):
                 let req = try JSONDecoder().decode(HubLocalRegistrationRequest.self, from: body)
