@@ -30,21 +30,29 @@ final class MacStudioHub {
         var pid: Int32
         var lastSeenAt: Date
         var cachedSnapshot: StudioSessionResponse?
+        var nodeExecPath: String?
+        var cliScriptPath: String?
     }
 
     private actor HubStateBackend {
         private var records: [String: LocalProjectRecord] = [:]
         private var sseSubscribers: [UUID: AsyncStream<Data>.Continuation] = [:]
+        private let supportRoot: URL
         private let hostId: String
         private let hostName: String
         private var fqdn: String?
         private var pairedPeerCount: Int = 0
         private let appVersion: String
 
-        init(hostId: String, hostName: String, appVersion: String) {
+        init(supportRoot: URL, hostId: String, hostName: String, appVersion: String) {
+            self.supportRoot = supportRoot
             self.hostId = hostId
             self.hostName = hostName
             self.appVersion = appVersion
+        }
+
+        private var projectsFileURL: URL {
+            supportRoot.appendingPathComponent("projects.json")
         }
 
         func updateHostMeta(fqdn: String?, pairedPeerCount: Int) {
@@ -75,8 +83,11 @@ final class MacStudioHub {
                 authToken: req.authToken,
                 pid: req.pid,
                 lastSeenAt: Date(),
-                cachedSnapshot: existing?.cachedSnapshot
+                cachedSnapshot: existing?.cachedSnapshot,
+                nodeExecPath: existing?.nodeExecPath,
+                cliScriptPath: existing?.cliScriptPath
             )
+            persistCatalogToDisk()
             let list = sortedSummaries()
             broadcastSnapshot(list)
             return list
@@ -115,10 +126,169 @@ final class MacStudioHub {
                 }
                 rec.authToken = nil
                 records[req.projectId] = rec
+                persistCatalogToDisk()
             }
             let list = sortedSummaries()
             broadcastSnapshot(list)
             return list
+        }
+
+        func loadPersistedCatalogFromDisk() -> [HubProjectSummary] {
+            guard let data = try? Data(contentsOf: projectsFileURL),
+                  let entries = try? JSONDecoder().decode([PersistedHubProjectEntry].self, from: data) else {
+                return sortedSummaries()
+            }
+            for entry in entries {
+                let projectURL = URL(fileURLWithPath: entry.projectDir, isDirectory: true)
+                let sessionURL = projectURL.appendingPathComponent(".design-env/session.json")
+                guard FileManager.default.fileExists(atPath: sessionURL.path) else { continue }
+
+                var resolvedName = entry.projectName
+                var resolvedSlug = entry.projectSlug
+                var resolvedRound = entry.round
+                var resolvedDrafts = entry.draftCount
+                if let sessionData = try? Data(contentsOf: sessionURL),
+                   let session = try? JSONDecoder().decode(SessionSpec.self, from: sessionData) {
+                    resolvedName = session.project.name
+                    resolvedSlug = session.project.slug
+                    resolvedRound = session.round
+                    if let declaredDrafts = session.drafts {
+                        resolvedDrafts = max(entry.draftCount, declaredDrafts.count)
+                    }
+                }
+
+                var resolvedStatus = entry.status
+                let reviewSessionURL = projectURL.appendingPathComponent(".design-env/review-session.json")
+                if let rsData = try? Data(contentsOf: reviewSessionURL),
+                   let rs = try? JSONDecoder().decode(ReviewStatusSnapshot.self, from: rsData) {
+                    resolvedStatus = rs.status
+                }
+
+                if var existing = records[entry.projectId] {
+                    if let n = entry.nodeExecPath { existing.nodeExecPath = n }
+                    if let c = entry.cliScriptPath { existing.cliScriptPath = c }
+                    if existing.summary.activity == .idle {
+                        existing.summary.projectName = resolvedName
+                        existing.summary.projectSlug = resolvedSlug
+                        existing.summary.projectDir = entry.projectDir
+                        existing.summary.round = resolvedRound
+                        existing.summary.status = resolvedStatus
+                        existing.summary.draftCount = resolvedDrafts
+                        existing.summary.updatedAt = max(existing.summary.updatedAt, entry.updatedAt)
+                    }
+                    records[entry.projectId] = existing
+                } else {
+                    let summary = HubProjectSummary(
+                        projectId: entry.projectId,
+                        projectName: resolvedName,
+                        projectSlug: resolvedSlug,
+                        projectDir: entry.projectDir,
+                        transport: .hub,
+                        status: resolvedStatus,
+                        round: resolvedRound,
+                        activity: .idle,
+                        draftCount: resolvedDrafts,
+                        updatedAt: entry.updatedAt,
+                        expiresAt: nil,
+                        localPort: nil,
+                        lastError: nil
+                    )
+                    records[entry.projectId] = LocalProjectRecord(
+                        summary: summary,
+                        authToken: nil,
+                        pid: 0,
+                        lastSeenAt: Date(),
+                        cachedSnapshot: nil,
+                        nodeExecPath: entry.nodeExecPath,
+                        cliScriptPath: entry.cliScriptPath
+                    )
+                }
+            }
+            let list = sortedSummaries()
+            broadcastSnapshot(list)
+            return list
+        }
+
+        func registerCatalogEntry(_ entry: PersistedHubProjectEntry) -> [HubProjectSummary] {
+            if var existing = records[entry.projectId] {
+                if let n = entry.nodeExecPath { existing.nodeExecPath = n }
+                if let c = entry.cliScriptPath { existing.cliScriptPath = c }
+                if existing.summary.activity == .idle {
+                    existing.summary.projectName = entry.projectName
+                    existing.summary.projectSlug = entry.projectSlug
+                    existing.summary.projectDir = entry.projectDir
+                    existing.summary.round = entry.round
+                    existing.summary.status = entry.status
+                    existing.summary.draftCount = entry.draftCount
+                    existing.summary.updatedAt = entry.updatedAt
+                }
+                records[entry.projectId] = existing
+            } else {
+                let summary = HubProjectSummary(
+                    projectId: entry.projectId,
+                    projectName: entry.projectName,
+                    projectSlug: entry.projectSlug,
+                    projectDir: entry.projectDir,
+                    transport: .hub,
+                    status: entry.status,
+                    round: entry.round,
+                    activity: .idle,
+                    draftCount: entry.draftCount,
+                    updatedAt: entry.updatedAt,
+                    expiresAt: nil,
+                    localPort: nil,
+                    lastError: nil
+                )
+                records[entry.projectId] = LocalProjectRecord(
+                    summary: summary,
+                    authToken: nil,
+                    pid: 0,
+                    lastSeenAt: Date(),
+                    cachedSnapshot: nil,
+                    nodeExecPath: entry.nodeExecPath,
+                    cliScriptPath: entry.cliScriptPath
+                )
+            }
+            persistCatalogToDisk()
+            let list = sortedSummaries()
+            broadcastSnapshot(list)
+            return list
+        }
+
+        private func persistCatalogToDisk() {
+            var existingByID: [String: PersistedHubProjectEntry] = [:]
+            if let data = try? Data(contentsOf: projectsFileURL),
+               let existing = try? JSONDecoder().decode([PersistedHubProjectEntry].self, from: data) {
+                for item in existing {
+                    existingByID[item.projectId] = item
+                }
+            }
+            for rec in records.values {
+                let prev = existingByID[rec.summary.projectId]
+                existingByID[rec.summary.projectId] = PersistedHubProjectEntry(
+                    projectId: rec.summary.projectId,
+                    projectName: rec.summary.projectName,
+                    projectSlug: rec.summary.projectSlug,
+                    projectDir: rec.summary.projectDir,
+                    round: rec.summary.round,
+                    status: rec.summary.status,
+                    draftCount: rec.summary.draftCount,
+                    updatedAt: rec.summary.updatedAt,
+                    nodeExecPath: rec.nodeExecPath ?? prev?.nodeExecPath,
+                    cliScriptPath: rec.cliScriptPath ?? prev?.cliScriptPath
+                )
+            }
+            let sorted = existingByID.values.sorted { $0.updatedAt > $1.updatedAt }
+            guard let data = try? JSONEncoder().encode(sorted) else { return }
+            let tempURL = supportRoot.appendingPathComponent(".projects.\(UUID().uuidString).json")
+            if FileManager.default.createFile(
+                atPath: tempURL.path,
+                contents: data,
+                attributes: [.posixPermissions: 0o600]
+            ) {
+                _ = try? FileManager.default.replaceItemAt(projectsFileURL, withItemAt: tempURL)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: projectsFileURL.path)
+            }
         }
 
         func sweepStale(now: Date = Date()) -> (changed: Bool, list: [HubProjectSummary]) {
@@ -208,6 +378,123 @@ final class MacStudioHub {
         }
     }
 
+    private actor OnDemandWakeCoordinator {
+        private var inflight: [String: Task<Int?, Never>] = [:]
+        private var processes: [String: Process] = [:]
+
+        func ensureLivePort(
+            projectId: String,
+            backend: HubStateBackend,
+            supportRoot: URL
+        ) async -> Int? {
+            if let rec = await backend.record(for: projectId),
+               rec.summary.activity == .live,
+               let port = rec.summary.localPort {
+                return port
+            }
+            if let task = inflight[projectId] {
+                return await task.value
+            }
+
+            let task = Task<Int?, Never> {
+                await self.launchAndAwait(
+                    projectId: projectId,
+                    backend: backend,
+                    supportRoot: supportRoot
+                )
+            }
+            inflight[projectId] = task
+            let port = await task.value
+            inflight[projectId] = nil
+            return port
+        }
+
+        func terminateAll() {
+            for (_, proc) in processes where proc.isRunning {
+                proc.terminate()
+            }
+            processes.removeAll()
+            for (_, task) in inflight {
+                task.cancel()
+            }
+            inflight.removeAll()
+        }
+
+        private func launchAndAwait(
+            projectId: String,
+            backend: HubStateBackend,
+            supportRoot: URL
+        ) async -> Int? {
+            guard let rec = await backend.record(for: projectId) else {
+                return nil
+            }
+            if rec.summary.activity == .live, let port = rec.summary.localPort {
+                return port
+            }
+
+            let projectDir = rec.summary.projectDir
+            let sessionURL = URL(fileURLWithPath: projectDir, isDirectory: true)
+                .appendingPathComponent(".design-env/session.json")
+            guard FileManager.default.fileExists(atPath: sessionURL.path) else {
+                return nil
+            }
+
+            let nodeCandidates = [
+                rec.nodeExecPath,
+                "/opt/homebrew/bin/node",
+                "/usr/local/bin/node",
+                "/usr/bin/node"
+            ].compactMap { $0 }
+            guard let nodeExec = nodeCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                return nil
+            }
+
+            let cliCandidates = [
+                rec.cliScriptPath,
+                "/Volumes/eyedisk/develop/plugins/design-workbench/dist/cli.js"
+            ].compactMap { $0 }
+            guard let cliScript = cliCandidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+                return nil
+            }
+
+            if let existing = processes[projectId], existing.isRunning {
+                existing.terminate()
+            }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: nodeExec)
+            proc.arguments = [cliScript, "review", "--project", projectDir, "--transport", "local", "--ttl", "120"]
+            proc.currentDirectoryURL = URL(fileURLWithPath: projectDir, isDirectory: true)
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            var env = ProcessInfo.processInfo.environment
+            env["DESIGN_WORKBENCH_HUB_DIR"] = supportRoot.path
+            proc.environment = env
+
+            do {
+                try proc.run()
+            } catch {
+                return nil
+            }
+            processes[projectId] = proc
+
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return nil }
+                if let latest = await backend.record(for: projectId),
+                   latest.summary.activity == .live,
+                   let port = latest.summary.localPort {
+                    return port
+                }
+                if !proc.isRunning {
+                    break
+                }
+            }
+            return nil
+        }
+    }
+
     private let supportRoot: URL
     private let hubToken: String
     private let hostId: String
@@ -219,6 +506,7 @@ final class MacStudioHub {
     private var wakeObserver: NSObjectProtocol?
     private let queue = DispatchQueue(label: "dev.oozoofrog.design-workbench.mac-hub")
     private let backend: HubStateBackend
+    private let wakeCoordinator = OnDemandWakeCoordinator()
     private var hostService: StudioTailnetHostService?
     private var started = false
 
@@ -245,7 +533,7 @@ final class MacStudioHub {
         )
         self.hostName = Host.current().localizedName ?? "Mac"
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        self.backend = HubStateBackend(hostId: hostId, hostName: hostName, appVersion: version)
+        self.backend = HubStateBackend(supportRoot: supportRoot, hostId: hostId, hostName: hostName, appVersion: version)
         self.oauthConfig = OAuthClientKeychainStore.load()
     }
 
@@ -263,6 +551,10 @@ final class MacStudioHub {
         } catch {
             lastError = "Local Hub listener failed: \(error.localizedDescription)"
         }
+
+        let catalog = await backend.loadPersistedCatalogFromDisk()
+        self.projects = catalog
+        onProjectsChanged?(catalog)
 
         let service = StudioTailnetHostService(
             nodeDirectory: supportRoot.appendingPathComponent("swiftail/node", isDirectory: true),
@@ -339,6 +631,7 @@ final class MacStudioHub {
         sweepTask = nil
         localListener?.cancel()
         localListener = nil
+        await wakeCoordinator.terminateAll()
         await hostService?.stop()
         hostService = nil
         try? FileManager.default.removeItem(at: discoveryFileURL)
@@ -432,6 +725,73 @@ final class MacStudioHub {
             return nil
         }
         return StudioConnectionTarget(baseURL: url, token: rec.authToken)
+    }
+
+    func wakeAndDirectConnectionTarget(for projectId: String) async -> StudioConnectionTarget? {
+        guard await wakeCoordinator.ensureLivePort(
+            projectId: projectId,
+            backend: backend,
+            supportRoot: supportRoot
+        ) != nil else {
+            return nil
+        }
+        let updated = await backend.sortedSummaries()
+        self.projects = updated
+        onProjectsChanged?(updated)
+        return await directConnectionTarget(for: projectId)
+    }
+
+    func promptAndRegisterProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "프로젝트 등록"
+        panel.message = ".design-env/session.json 이 있는 프로젝트 폴더를 선택하세요."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            await registerProjectDirectory(url)
+        }
+    }
+
+    func registerProjectDirectory(_ dirURL: URL) async {
+        let canonicalPath = dirURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let projectDirURL = URL(fileURLWithPath: canonicalPath, isDirectory: true)
+        let sessionURL = projectDirURL.appendingPathComponent(".design-env/session.json")
+        guard FileManager.default.fileExists(atPath: sessionURL.path) else {
+            lastError = "선택한 폴더에 .design-env/session.json 이 없습니다."
+            return
+        }
+        do {
+            let sessionData = try Data(contentsOf: sessionURL)
+            let session = try JSONDecoder().decode(SessionSpec.self, from: sessionData)
+            let digest = SHA256.hash(data: Data(canonicalPath.utf8))
+            let projectId = "p_" + digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+            var reviewStatus: ReviewStatus = .pending
+            let reviewSessionURL = projectDirURL.appendingPathComponent(".design-env/review-session.json")
+            if let rsData = try? Data(contentsOf: reviewSessionURL),
+               let rs = try? JSONDecoder().decode(ReviewStatusSnapshot.self, from: rsData) {
+                reviewStatus = rs.status
+            }
+            let entry = PersistedHubProjectEntry(
+                projectId: projectId,
+                projectName: session.project.name,
+                projectSlug: session.project.slug,
+                projectDir: canonicalPath,
+                round: session.round,
+                status: reviewStatus,
+                draftCount: session.drafts?.count ?? 0,
+                updatedAt: ISO8601DateFormatter().string(from: Date()),
+                nodeExecPath: nil,
+                cliScriptPath: nil
+            )
+            let updated = await backend.registerCatalogEntry(entry)
+            self.projects = updated
+            onProjectsChanged?(updated)
+            lastError = nil
+        } catch {
+            lastError = "프로젝트 등록 실패: \(error.localizedDescription)"
+        }
     }
 
     func cachedSnapshot(for projectId: String) async -> StudioSessionResponse? {
@@ -653,6 +1013,44 @@ final class MacStudioHub {
                 struct UnregReply: Encodable { let ok = true }
                 try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(statusCode: 200, reason: "OK", jsonObject: UnregReply())))
 
+            case ("POST", "/v1/local/projects/reload"):
+                let list = await backend.loadPersistedCatalogFromDisk()
+                await MainActor.run {
+                    self.projects = list
+                    self.onProjectsChanged?(list)
+                }
+                struct ReloadReply: Encodable { let ok = true; let count: Int }
+                try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(statusCode: 200, reason: "OK", jsonObject: ReloadReply(count: list.count))))
+
+            case ("POST", "/v1/local/projects/wake"):
+                struct WakeRequest: Decodable { let projectId: String }
+                let req = try JSONDecoder().decode(WakeRequest.self, from: body)
+                let port = await wakeCoordinator.ensureLivePort(
+                    projectId: req.projectId,
+                    backend: backend,
+                    supportRoot: supportRoot
+                )
+                let list = await backend.sortedSummaries()
+                await MainActor.run {
+                    self.projects = list
+                    self.onProjectsChanged?(list)
+                }
+                if let port {
+                    struct WakeReply: Encodable { let ok = true; let projectId: String; let port: Int }
+                    try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(
+                        statusCode: 200,
+                        reason: "OK",
+                        jsonObject: WakeReply(projectId: req.projectId, port: port)
+                    )))
+                } else {
+                    struct WakeErrorReply: Encodable { let ok = false; let projectId: String }
+                    try await stream.write(Array(TailnetHTTPCodec.makeJSONResponse(
+                        statusCode: 503,
+                        reason: "Service Unavailable",
+                        jsonObject: WakeErrorReply(projectId: req.projectId)
+                    )))
+                }
+
             default:
                 try await stream.write(Array(TailnetHTTPCodec.makeTextResponse(statusCode: 404, reason: "Not Found", body: "Unknown route")))
             }
@@ -716,11 +1114,27 @@ final class MacStudioHub {
                 return
             }
 
-            guard let rec = await backend.record(for: projectId) else {
+            guard let initialRecord = await backend.record(for: projectId) else {
                 let notFound = TailnetHTTPCodec.makeTextResponse(statusCode: 404, reason: "Not Found", body: "Unknown project")
                 try await conn.write(Array(notFound))
                 await conn.close()
                 return
+            }
+
+            var rec = initialRecord
+            if rec.summary.activity == .idle {
+                if let _ = await wakeCoordinator.ensureLivePort(
+                    projectId: projectId,
+                    backend: backend,
+                    supportRoot: supportRoot
+                ), let awakened = await backend.record(for: projectId) {
+                    rec = awakened
+                    let latestList = await backend.sortedSummaries()
+                    await MainActor.run {
+                        self.projects = latestList
+                        self.onProjectsChanged?(latestList)
+                    }
+                }
             }
 
             if rec.summary.activity == .idle {

@@ -812,6 +812,25 @@ export function renderStudioHtml(): string {
       cursor: pointer;
     }
 
+    .btn-danger {
+      appearance: none;
+      border: 1px solid #c62828;
+      background: var(--studio-surface);
+      color: #c62828;
+      border-radius: 5px;
+      padding: 9px 12px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
     .status-box {
       display: none;
       padding: 10px 11px;
@@ -1223,8 +1242,12 @@ export function renderStudioHtml(): string {
       </div>
 
       <div class="action-stack">
+        <div class="btn-row">
+          <button class="btn-secondary" id="holdFeedbackBtn" type="button">보류</button>
+          <button class="btn-danger" id="rejectFeedbackBtn" type="button">시안 반려</button>
+        </div>
         <button class="btn-secondary" id="saveFeedbackBtn" type="button">수정 요청 저장 (다음 라운드)</button>
-        <button class="btn-primary" id="finalizeBtn" type="button">이 방향으로 디자인 환경 확정 &amp; 컴파일</button>
+        <button class="btn-primary" id="finalizeBtn" type="button">이 방향으로 승인 · 확정 &amp; 컴파일</button>
         <div class="status-box" id="statusBox" role="status"></div>
       </div>
     </aside>
@@ -2139,7 +2162,7 @@ export function renderStudioHtml(): string {
       box.textContent = message;
     }
 
-    async function postAction(endpoint) {
+    async function postAction(endpoint, decisionIntent) {
       const cand = getActiveCandidate();
       if (!cand) return;
       const payload = {
@@ -2147,7 +2170,8 @@ export function renderStudioHtml(): string {
         dials: state.dials,
         dials3D: state.dials3D || undefined,
         rejectedPatterns: Array.from(state.rejected),
-        notes: document.getElementById("notesBox").value || ""
+        notes: document.getElementById("notesBox").value || "",
+        ...(decisionIntent ? { decision: decisionIntent } : {})
       };
       try {
         const res = await apiFetch(endpoint, {
@@ -2164,7 +2188,11 @@ export function renderStudioHtml(): string {
           showStatus(false, "오류: " + (data.error || res.statusText));
           return;
         }
-        if (endpoint === "/api/feedback") {
+        if (endpoint === "/api/hold" || data.decision === "hold") {
+          showStatus(true, "검토 보류 저장 완료: " + data.savedPath);
+        } else if (endpoint === "/api/reject" || data.decision === "reject") {
+          showStatus(true, "시안 반려 저장 완료: " + data.savedPath + "\\n메모와 제외 패턴 기준으로 재설계가 진행됩니다.");
+        } else if (endpoint === "/api/feedback") {
           showStatus(true, "수정 요청 저장 완료: " + data.savedPath + "\\n에이전트가 다음 라운드 후보를 생성할 수 있습니다.");
         } else {
           showStatus(true, "디자인 환경 확정 & 컴파일 완료 (" + data.writtenFiles.length + "개 파일):\\n- " + data.writtenFiles.slice(0, 6).join("\\n- ") + (data.writtenFiles.length > 6 ? "\\n... 외 " + (data.writtenFiles.length - 6) + "개" : ""));
@@ -2205,7 +2233,13 @@ export function renderStudioHtml(): string {
         e.target.textContent = "Reduce Motion: " + (state.reduceMotion ? "ON" : "OFF");
         renderAll();
       });
-      document.getElementById("saveFeedbackBtn").addEventListener("click", () => postAction("/api/feedback"));
+      document.getElementById("holdFeedbackBtn").addEventListener("click", () => postAction("/api/hold", "hold"));
+      document.getElementById("rejectFeedbackBtn").addEventListener("click", () => {
+        if (window.confirm("현재 시안을 반려하고 재설계 피드백을 기록할까요?")) {
+          void postAction("/api/reject", "reject");
+        }
+      });
+      document.getElementById("saveFeedbackBtn").addEventListener("click", () => postAction("/api/feedback", "revise"));
       document.getElementById("finalizeBtn").addEventListener("click", () => postAction("/api/finalize"));
       document.getElementById("notesBox").addEventListener("input", () => scheduleLiveSync());
 

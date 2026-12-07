@@ -65,8 +65,8 @@ struct ContentView: View {
                 case .draft:
                     if let draft = store.activeDraft, let draftURL = store.draftURL(for: draft) {
                         VStack(spacing: 0) {
-                            if store.drafts.count > 1 {
-                                draftPickerBar
+                            if (store.session?.candidates.count ?? 0) > 1 || store.drafts.count > 1 {
+                                draftStageHeaderBar
                             }
                             DraftWebView(
                                 draftURL: draftURL,
@@ -74,6 +74,8 @@ struct ContentView: View {
                                 reloadNonce: store.draftReloadNonce,
                                 schemeLoader: store.activeDraftSchemeLoader
                             )
+                            Divider()
+                            DecisionActionBarView(store: store, layout: .compactBar)
                         }
                     } else {
                         ContentUnavailableView {
@@ -106,22 +108,64 @@ struct ContentView: View {
         }
     }
 
-    private var draftPickerBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.drafts) { draft in
-                    let active = draft.id == store.activeDraft?.id
-                    Button(draft.label) {
-                        store.selectDraft(draft)
+    private var draftStageHeaderBar: some View {
+        VStack(spacing: 6) {
+            if let candidates = store.session?.candidates, candidates.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Text("후보")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(candidates) { cand in
+                            let selected = cand.id == (store.selectedCandidate?.id ?? "")
+                            Button {
+                                store.selectedCandidateId = cand.id
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color(hex: cand.palette.light.canvas))
+                                        .frame(width: 9, height: 9)
+                                        .overlay(Circle().strokeBorder(.secondary.opacity(0.45), lineWidth: 0.5))
+                                    Circle()
+                                        .fill(Color(hex: cand.palette.light.accent))
+                                        .frame(width: 9, height: 9)
+                                    Text(cand.name)
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption2.weight(.bold))
+                                    }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(selected ? .accentColor : .secondary)
+                            .controlSize(.small)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(active ? .accentColor : .secondary)
-                    .controlSize(.small)
+                    .padding(.horizontal, 12)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+
+            if store.drafts.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Text("시안")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(store.drafts) { draft in
+                            let active = draft.id == store.activeDraft?.id
+                            Button(draft.label) {
+                                store.selectDraft(draft)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(active ? .accentColor : .secondary)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            }
         }
+        .padding(.vertical, 8)
         .background(.bar)
     }
 
@@ -215,8 +259,10 @@ struct ContentView: View {
     }
 
     private var disconnectedWelcomeView: some View {
-        ScrollView {
-            VStack(spacing: 20) {
+        VStack(spacing: 0) {
+            statusBanners
+            ScrollView {
+                VStack(spacing: 20) {
                 VStack(spacing: 10) {
                     Image(systemName: "slider.horizontal.below.square.and.square.filled")
                         .font(.system(size: 44))
@@ -350,17 +396,18 @@ struct ContentView: View {
                         }
                     }
                 }
+                }
+                .padding(20)
+                .frame(maxWidth: 580)
+                .frame(maxWidth: .infinity)
             }
-            .padding(20)
-            .frame(maxWidth: 580)
-            .frame(maxWidth: .infinity)
         }
     }
 
     private var welcomeSubtitle: String {
         if store.hubModeEnabled {
             let label = store.hubHostName.isEmpty ? "Mac" : store.hubHostName
-            return "\(label)과(와) 상시 연동되어 있습니다. Mac에서 리뷰를 시작하면 자동으로 열립니다."
+            return "\(label)과(와) 상시 연동되어 있습니다. 등록된 프로젝트를 선택하면 딥링크 없이 즉시 열립니다."
         }
         return "Mac과 1회 페어링하면 이후부터 URL이나 토큰 없이 모든 프로젝트 시안이 자동으로 연동됩니다."
     }
@@ -386,6 +433,18 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("프로젝트 폴더 추가...") {
+                            hub.promptAndRegisterProjectFolder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Text("design-workbench hub register --project <경로> 로도 등록할 수 있습니다.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
                     if !hub.pendingApprovals.isEmpty {
@@ -474,7 +533,7 @@ struct ContentView: View {
                     Text(proj.projectName)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                    Text("\(proj.activity == .live ? "Live" : "대기") · Round \(proj.round) · 시안 \(proj.draftCount)개")
+                    Text("\(proj.activity == .live ? "Live" : "대기 · 탭하여 열기") · Round \(proj.round) · 시안 \(proj.draftCount)개 · \(proj.status.badgeTitle)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -491,6 +550,16 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if store.session != nil {
+            if store.hubModeEnabled || !store.hubProjects.isEmpty {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        store.returnToProjectList()
+                    } label: {
+                        Label("프로젝트 목록", systemImage: "chevron.left")
+                    }
+                }
+            }
+
             ToolbarItem(placement: .principal) {
                 Picker("Stage", selection: $store.centerStageMode) {
                     ForEach(store.availableStages) { stage in
@@ -504,6 +573,12 @@ struct ContentView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !store.hubProjects.isEmpty {
                     Menu {
+                        Button {
+                            store.returnToProjectList()
+                        } label: {
+                            Label("프로젝트 목록 보기", systemImage: "list.bullet.rectangle")
+                        }
+                        Divider()
                         ForEach(store.hubProjects) { proj in
                             Button {
                                 store.switchToHubProject(proj)

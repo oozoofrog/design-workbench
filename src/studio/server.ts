@@ -8,6 +8,7 @@ import {
   type DecisionsSpec,
   type Dial3DSettings,
   type DialSettings,
+  type FeedbackDecisionIntent,
   type FeedbackSpec,
   type SessionSpec,
   validateDecisionsSpec,
@@ -25,6 +26,7 @@ import { renderStudioHtml } from "./ui.js";
 export type ReviewStatus =
   | "pending"
   | "feedback_received"
+  | "rejected"
   | "finalized"
   | "held"
   | "expired";
@@ -37,7 +39,8 @@ export interface SwiftailMeta {
 }
 
 export interface ReviewDecisionOutcome {
-  status: "feedback_received" | "finalized" | "held" | "expired";
+  status: "feedback_received" | "rejected" | "finalized" | "held" | "expired";
+  decision?: "approve" | "revise" | "reject" | "hold";
   source: "studio" | "remotedebug" | "ttl";
   selectedCandidateId?: string;
   savedPath?: string;
@@ -861,7 +864,16 @@ export async function startStudioServer(
         const rejectedPatterns = existingFeedback?.rejectedPatterns ?? [];
         const at = new Date().toISOString();
 
-        if (decision === "revise" || decision === "request_changes") {
+        if (
+          decision === "revise" ||
+          decision === "request_changes" ||
+          decision === "reject"
+        ) {
+          const intent: FeedbackDecisionIntent =
+            decision === "reject" ? "reject" : "revise";
+          const outcomeStatus =
+            intent === "reject" ? "rejected" : "feedback_received";
+          const actionLabel = intent === "reject" ? "rejected" : "feedback_saved";
           const feedbackCandidate: unknown = {
             version: 1,
             round: session.round,
@@ -871,6 +883,7 @@ export async function startStudioServer(
             dials3D: baseDials3D,
             rejectedPatterns,
             notes: note,
+            decision: intent,
           };
           const fbCheck = validateFeedbackSpec(feedbackCandidate);
           if (!fbCheck.ok) {
@@ -893,7 +906,8 @@ export async function startStudioServer(
             .split(path.sep)
             .join("/");
           recordOutcome({
-            status: "feedback_received",
+            status: outcomeStatus,
+            decision: intent,
             source: "remotedebug",
             selectedCandidateId: selectedCandidate.id,
             savedPath,
@@ -902,7 +916,9 @@ export async function startStudioServer(
           });
           sendJson(res, 200, {
             ok: true,
-            action: "feedback_saved",
+            action: actionLabel,
+            status: outcomeStatus,
+            decision: intent,
             savedPath,
             selectedCandidateId: selectedCandidate.id,
             feedback: fbCheck.value,
@@ -938,6 +954,7 @@ export async function startStudioServer(
           const writtenFiles = [relDecisions, ...compiled.writtenFiles];
           recordOutcome({
             status: "finalized",
+            decision: "approve",
             source: "remotedebug",
             selectedCandidateId: selectedCandidate.id,
             decisionsPath: relDecisions,
@@ -958,6 +975,7 @@ export async function startStudioServer(
         if (decision === "hold") {
           recordOutcome({
             status: "held",
+            decision: "hold",
             source: "remotedebug",
             selectedCandidateId: selectedCandidate.id,
             note,
@@ -1243,10 +1261,35 @@ export async function startStudioServer(
         return;
       }
 
-      // 7. Round-2 Feedback save
-      if (method === "POST" && urlPath === "/api/feedback") {
+      // 7. Non-approve decisions: Revise (/api/feedback), Reject (/api/reject), Hold (/api/hold)
+      if (
+        method === "POST" &&
+        (urlPath === "/api/feedback" ||
+          urlPath === "/api/reject" ||
+          urlPath === "/api/hold")
+      ) {
         const session = loadSession(absProject);
         const body = (await readJsonBody(req)) as Record<string, unknown>;
+        let intent: FeedbackDecisionIntent;
+        if (urlPath === "/api/reject") {
+          intent = "reject";
+        } else if (urlPath === "/api/hold") {
+          intent = "hold";
+        } else if (body.decision === undefined) {
+          intent = "revise";
+        } else if (
+          body.decision === "revise" ||
+          body.decision === "reject" ||
+          body.decision === "hold"
+        ) {
+          intent = body.decision;
+        } else {
+          sendJson(res, 400, {
+            error: 'Invalid decision (expected "revise", "reject", or "hold")',
+          });
+          return;
+        }
+
         const at = new Date().toISOString();
         const feedbackCandidate: unknown = {
           version: 1,
@@ -1259,6 +1302,7 @@ export async function startStudioServer(
             ? body.rejectedPatterns
             : [],
           notes: typeof body.notes === "string" ? body.notes : "",
+          decision: intent,
         };
 
         const check = validateFeedbackSpec(feedbackCandidate);
@@ -1301,8 +1345,16 @@ export async function startStudioServer(
         };
         broadcastSse("live_state", { liveState });
 
+        const outcomeStatus =
+          intent === "reject"
+            ? "rejected"
+            : intent === "hold"
+              ? "held"
+              : "feedback_received";
+
         recordOutcome({
-          status: "feedback_received",
+          status: outcomeStatus,
+          decision: intent,
           source: "studio",
           selectedCandidateId: check.value.selectedCandidateId,
           savedPath,
@@ -1312,6 +1364,8 @@ export async function startStudioServer(
 
         sendJson(res, 200, {
           ok: true,
+          status: outcomeStatus,
+          decision: intent,
           savedPath,
           feedback: check.value,
         });
@@ -1391,6 +1445,7 @@ export async function startStudioServer(
 
         recordOutcome({
           status: "finalized",
+          decision: "approve",
           source: "studio",
           selectedCandidateId: selectedCandidate.id,
           decisionsPath: relDecisions,

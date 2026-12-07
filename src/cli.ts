@@ -21,7 +21,12 @@ import {
   type HubRegistrationHandle,
   computeHubProjectId,
   ensureMacHubRunning,
+  probeMacHub,
+  readPersistedHubProjects,
   registerWithMacHub,
+  reloadMacHubProjects,
+  upsertPersistedHubProject,
+  wakeMacHubProject,
 } from "./studio/hub-client.js";
 import { startStudioServer } from "./studio/server.js";
 
@@ -35,6 +40,7 @@ Usage:
   design-workbench init [--project <dir>] [--example]
   design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json]
   design-workbench review [--project <dir>] [--draft <paths...>] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json] [--open]
+  design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--json]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -490,6 +496,17 @@ async function run(): Promise<void> {
       );
       console.log(`Initialized starter session at ${sessionPath}`);
     }
+    if (!args.includes("--no-hub") && process.env.DESIGN_WORKBENCH_NO_HUB !== "1") {
+      try {
+        upsertPersistedHubProject({ projectDir });
+        const hubConn = await probeMacHub();
+        if (hubConn) {
+          await reloadMacHubProjects(hubConn);
+        }
+      } catch {
+        // Non-fatal Hub catalog sync
+      }
+    }
     return;
   }
 
@@ -531,6 +548,11 @@ async function run(): Promise<void> {
     let hubReg: HubRegistrationHandle | null = null;
     if (!noHub) {
       try {
+        upsertPersistedHubProject({
+          projectDir,
+          status: handle.getStatus().status,
+          draftPaths: drafts,
+        });
         const hubConn = await ensureMacHubRunning();
         if (hubConn) {
           const snap = handle.getSessionSnapshot() as {
@@ -583,6 +605,17 @@ async function run(): Promise<void> {
     }
 
     const shutdown = async () => {
+      if (!noHub) {
+        try {
+          upsertPersistedHubProject({
+            projectDir,
+            status: handle.getStatus().status,
+            draftPaths: drafts,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       if (hubReg) {
         let finalSnap: Record<string, unknown> | null = null;
         try {
@@ -599,6 +632,113 @@ async function run(): Promise<void> {
     process.on("SIGINT", () => void shutdown());
     process.on("SIGTERM", () => void shutdown());
     return;
+  }
+
+  if (command === "hub") {
+    const asJson = args.includes("--json");
+    const subArg = args[1] && !args[1].startsWith("-") ? args[1] : undefined;
+    const sub = subArg ?? (args.includes("--list") ? "list" : "register");
+
+    if (sub === "list" || sub === "status") {
+      const projects = readPersistedHubProjects();
+      const hubConn = await probeMacHub();
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              hub: hubConn ? hubConn.status : null,
+              projects,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      if (hubConn) {
+        console.log(
+          `Mac Studio Hub: ${hubConn.status.hostName} (port ${hubConn.status.port}, node: ${hubConn.status.nodeState}, peers: ${hubConn.status.pairedPeerCount})`,
+        );
+      } else {
+        console.log("Mac Studio Hub: not running");
+      }
+      if (projects.length === 0) {
+        console.log("Persisted projects: none");
+      } else {
+        console.log(`Persisted projects (${projects.length}):`);
+        for (const p of projects) {
+          console.log(
+            `  - ${p.projectName} [${p.projectId}] (${p.status}, R${p.round}, drafts: ${p.draftCount}) -> ${p.projectDir}`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (sub === "register" || sub === "wake") {
+      const drafts = parseMultiFlag(args, "--draft");
+      const shouldWake = sub === "wake" || args.includes("--wake");
+      const entry = upsertPersistedHubProject({
+        projectDir,
+        draftPaths: drafts,
+        cliScriptPath: __filename,
+        strict: true,
+      })!;
+      const hubConn = await ensureMacHubRunning();
+      const reloaded = hubConn ? await reloadMacHubProjects(hubConn) : false;
+      const wokePort =
+        shouldWake && hubConn
+          ? await wakeMacHubProject(hubConn, entry.projectId)
+          : null;
+      if (shouldWake && wokePort === null) {
+        throw new Error(
+          hubConn
+            ? `Mac Studio Hub could not wake project "${entry.projectName}" (${entry.projectId}).`
+            : "Mac Studio Hub is not running, so --wake could not start the project server.",
+        );
+      }
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              reloaded,
+              wokePort,
+              project: entry,
+              hub: hubConn
+                ? {
+                    hostName: hubConn.status.hostName,
+                    port: hubConn.status.port,
+                    nodeState: hubConn.status.nodeState,
+                    pairedPeerCount: hubConn.status.pairedPeerCount,
+                  }
+                : null,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      console.log(
+        `Registered project in Mac Hub catalog: ${entry.projectName} (${entry.projectId}, drafts: ${entry.draftCount})`,
+      );
+      if (hubConn) {
+        console.log(
+          `Mac Studio Hub: ${hubConn.status.hostName} (reloaded=${String(reloaded)}, node=${hubConn.status.nodeState}, peers=${hubConn.status.pairedPeerCount}${wokePort !== null ? `, wokePort=${wokePort}` : ""})`,
+        );
+      } else {
+        console.log(
+          "Mac Studio Hub is not currently running; project saved to projects.json for next launch.",
+        );
+      }
+      return;
+    }
+
+    throw new Error(
+      `Unknown hub subcommand "${sub}" (expected register, wake, list, or status).`,
+    );
   }
 
   if (command === "compile") {

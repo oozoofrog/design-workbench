@@ -106,6 +106,7 @@ final class StudioAppStore {
     var hubProjects: [HubProjectSummary] = []
     var focusedProjectId: String?
     var unseenLiveAnnouncement: HubProjectSummary?
+    var userBrowsingProjectList: Bool = false
     var showPairingSheet: Bool = false
     var activeDraftSchemeLoader: DraftSchemeHandler.Loader?
     private var lastFocusedActivity: HubProjectActivityState?
@@ -307,6 +308,7 @@ final class StudioAppStore {
         if let pendingId = pendingFocusedProjectId,
            let pendingMatch = projects.first(where: { $0.projectId == pendingId }) {
             pendingFocusedProjectId = nil
+            userBrowsingProjectList = false
             focusedProjectId = pendingMatch.projectId
             lastFocusedActivity = pendingMatch.activity
             unseenLiveAnnouncement = nil
@@ -319,6 +321,15 @@ final class StudioAppStore {
         }
 
         guard !isSamplePreview else {
+            return nil
+        }
+
+        if userBrowsingProjectList {
+            if let liveCandidate = projects.first(where: {
+                $0.activity == .live && !dismissedAnnouncementIds.contains($0.projectId)
+            }) {
+                unseenLiveAnnouncement = liveCandidate
+            }
             return nil
         }
 
@@ -378,8 +389,7 @@ final class StudioAppStore {
             return nil
         }
 
-        if let preferred = projects.first(where: { $0.activity == .live })
-            ?? (session == nil ? projects.first : nil) {
+        if let preferred = projects.first(where: { $0.activity == .live }) {
             focusedProjectId = preferred.projectId
             lastFocusedActivity = preferred.activity
             unseenLiveAnnouncement = nil
@@ -387,6 +397,27 @@ final class StudioAppStore {
         }
 
         return nil
+    }
+
+    func returnToProjectList() {
+        stopBackgroundTasks()
+        userBrowsingProjectList = true
+        isSamplePreview = false
+        focusedProjectId = nil
+        lastFocusedActivity = nil
+        unseenLiveAnnouncement = nil
+        activeTarget = nil
+        activeDraftSchemeLoader = nil
+        client = defaultClient
+        session = nil
+        feedback = nil
+        drafts = []
+        reviewStatus = nil
+        liveState = nil
+        lastServerRevision = -1
+        statusBanner = nil
+        actionError = nil
+        connectionPhase = .disconnected
     }
 
     func dismissUnseenAnnouncement() {
@@ -398,6 +429,7 @@ final class StudioAppStore {
 
     func switchToHubProject(_ project: HubProjectSummary) {
         dismissedAnnouncementIds.remove(project.projectId)
+        userBrowsingProjectList = false
         focusedProjectId = project.projectId
         lastFocusedActivity = project.activity
         unseenLiveAnnouncement = nil
@@ -436,6 +468,12 @@ final class StudioAppStore {
             connect(target: target, preserveHubFocus: true)
             return
         }
+        connectionPhase = .connecting
+        statusBanner = "로컬 리뷰 서버 준비 중 (\(project.projectName))..."
+        if let awakenedTarget = await macHub?.wakeAndDirectConnectionTarget(for: project.projectId) {
+            connect(target: awakenedTarget, preserveHubFocus: true)
+            return
+        }
         if let cached = await macHub?.cachedSnapshot(for: project.projectId) {
             activeTarget = nil
             applySessionSnapshot(cached, initialLoad: session == nil)
@@ -445,7 +483,8 @@ final class StudioAppStore {
                 : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
             return
         }
-        connectionPhase = .disconnected
+        connectionPhase = .failed("리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 Node CLI를 확인해 주세요.")
+        actionError = "리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 Node CLI를 확인해 주세요."
         #elseif os(iOS)
         guard let iosHubClient else { return }
         self.client = StudioServerClient(transport: iosHubClient.makeTransport(projectId: project.projectId))
@@ -456,6 +495,7 @@ final class StudioAppStore {
 
         if project.activity == .idle {
             connectionPhase = .connecting
+            statusBanner = "Mac에서 \(project.projectName) 리뷰 세션을 여는 중..."
             connectTask = Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -463,9 +503,23 @@ final class StudioAppStore {
                     guard !Task.isCancelled else { return }
                     self.applySessionSnapshot(response, initialLoad: self.session == nil)
                     self.connectionPhase = .connected
-                    self.statusBanner = project.status == .feedbackReceived
-                        ? "Round 2 초안 준비 대기 중..."
-                        : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
+                    if iosHubClient.projects.first(where: { $0.projectId == project.projectId })?.activity == .live {
+                        self.lastFocusedActivity = .live
+                        self.statusBanner = nil
+                        self.startSSEStream(for: syntheticTarget)
+                    } else {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        if iosHubClient.projects.first(where: { $0.projectId == project.projectId })?.activity == .live {
+                            self.lastFocusedActivity = .live
+                            self.statusBanner = nil
+                            self.startSSEStream(for: syntheticTarget)
+                        } else {
+                            self.statusBanner = project.status == .feedbackReceived
+                                ? "Round 2 초안 준비 대기 중..."
+                                : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
+                        }
+                    }
                 } catch is CancellationError {
                     return
                 } catch {
@@ -710,8 +764,12 @@ final class StudioAppStore {
     }
 
     func submitRound2Feedback() async {
+        await submitDecision(.revise)
+    }
+
+    func submitDecision(_ intent: FeedbackDecisionIntent) async {
         guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else {
-            actionError = "Connect to a live review server before submitting Round 2 feedback."
+            actionError = "실행 중인 리뷰 서버에 연결된 뒤 결정을 제출할 수 있습니다."
             return
         }
         isSubmitting = true
@@ -724,11 +782,30 @@ final class StudioAppStore {
                 dials: dials,
                 dials3D: dials3D,
                 rejectedPatterns: rejectedPatterns,
-                notes: notes
+                notes: notes,
+                decision: intent
             )
             let response = try await client.postFeedback(target: activeTarget, payload: payload)
             feedback = response.feedback
-            statusBanner = "Round 2 feedback saved to \(response.savedPath)"
+            let resolvedStatus: ReviewStatus = response.status ?? {
+                switch intent {
+                case .revise: .feedbackReceived
+                case .reject: .rejected
+                case .hold: .held
+                }
+            }()
+            if var currentStatus = reviewStatus {
+                currentStatus.status = resolvedStatus
+                reviewStatus = currentStatus
+            }
+            switch intent {
+            case .revise:
+                statusBanner = "수정 요청 저장 완료 (\(response.savedPath))"
+            case .reject:
+                statusBanner = "시안 반려 저장 완료 (\(response.savedPath))"
+            case .hold:
+                statusBanner = "검토 보류 저장 완료 (\(response.savedPath))"
+            }
         } catch {
             actionError = error.localizedDescription
         }
@@ -822,10 +899,17 @@ final class StudioAppStore {
         case let .decision(decision):
             reviewStatus = decision.reviewStatus
             applyRemoteLiveState(decision.liveState)
-            if decision.outcome.status == .finalized {
-                statusBanner = "Approved & compiled via \(decision.outcome.source)"
-            } else if decision.outcome.status == .feedbackReceived {
-                statusBanner = "Round 2 feedback recorded via \(decision.outcome.source)"
+            switch decision.outcome.status {
+            case .finalized:
+                statusBanner = "승인 · 확정 및 컴파일 완료 (\(decision.outcome.source))"
+            case .feedbackReceived:
+                statusBanner = "수정 요청 저장 완료 (\(decision.outcome.source))"
+            case .rejected:
+                statusBanner = "시안 반려 저장 완료 (\(decision.outcome.source))"
+            case .held:
+                statusBanner = "검토 보류 저장 완료 (\(decision.outcome.source))"
+            case .pending, .expired:
+                break
             }
         }
     }
@@ -885,7 +969,8 @@ final class StudioAppStore {
         if let candidate3D = candidate.default3D {
             dials3D = candidate3D
         }
-        if let matchingDraft = drafts.first(where: { $0.candidateId == candidate.id }) {
+        if activeDraft?.candidateId != nil,
+           let matchingDraft = drafts.first(where: { $0.candidateId == candidate.id }) {
             activeDraftId = matchingDraft.id
         }
         isApplyingRemoteState = false

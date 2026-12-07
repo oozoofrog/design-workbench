@@ -155,6 +155,8 @@ export interface SessionSpec {
   drafts?: SessionDraftSpec[];
 }
 
+export type FeedbackDecisionIntent = "revise" | "reject" | "hold";
+
 export interface FeedbackSpec {
   version: 1;
   round: number;
@@ -164,6 +166,7 @@ export interface FeedbackSpec {
   dials3D?: Dial3DSettings;
   rejectedPatterns: string[];
   notes: string;
+  decision?: FeedbackDecisionIntent;
 }
 
 export interface DecisionsSpec {
@@ -876,6 +879,14 @@ export function validateFeedbackSpec(raw: unknown): ValidationResult<FeedbackSpe
   if (typeof raw.notes !== "string") {
     errors.push("notes must be a string");
   }
+  if (
+    raw.decision !== undefined &&
+    raw.decision !== "revise" &&
+    raw.decision !== "reject" &&
+    raw.decision !== "hold"
+  ) {
+    errors.push('decision must be "revise", "reject", or "hold"');
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };
@@ -909,6 +920,14 @@ export function validateDecisionsSpec(raw: unknown): ValidationResult<DecisionsS
   }
   if (typeof raw.notes !== "string") {
     errors.push("notes must be a string");
+  }
+  if (
+    raw.decision !== undefined &&
+    raw.decision !== "revise" &&
+    raw.decision !== "reject" &&
+    raw.decision !== "hold"
+  ) {
+    errors.push('decision must be "revise", "reject", or "hold"');
   }
   validateRealContent(raw.realContent, "realContent", errors);
 

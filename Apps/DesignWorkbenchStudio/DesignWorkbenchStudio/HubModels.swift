@@ -90,6 +90,19 @@ struct HubDiscoveryFile: Codable, Sendable, Equatable {
     var updatedAt: String
 }
 
+struct PersistedHubProjectEntry: Codable, Sendable, Equatable {
+    var projectId: String
+    var projectName: String
+    var projectSlug: String
+    var projectDir: String
+    var round: Int
+    var status: ReviewStatus
+    var draftCount: Int
+    var updatedAt: String
+    var nodeExecPath: String?
+    var cliScriptPath: String?
+}
+
 struct StoredTailscaleOAuthConfig: Codable, Sendable, Equatable {
     var id: String
     var secret: String

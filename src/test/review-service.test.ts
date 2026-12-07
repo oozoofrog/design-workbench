@@ -13,7 +13,11 @@ import {
   validateHostGateFolder,
 } from "../kc-secret-gate.js";
 import { resolveMountedDrafts } from "../studio/drafts.js";
-import { computeHubProjectId } from "../studio/hub-client.js";
+import {
+  computeHubProjectId,
+  readPersistedHubProjects,
+  upsertPersistedHubProject,
+} from "../studio/hub-client.js";
 import { truncateUtf8Bytes } from "../studio/remotedebug.js";
 import {
   extractCloudflaredUrl,
@@ -1393,12 +1397,16 @@ async function startMockMacHubServer(opts: {
   hubStateDir: string;
   registrations: Array<Record<string, unknown>>;
   unregistrations: Array<Record<string, unknown>>;
+  getReloadCount: () => number;
+  getWokenProjectIds: () => string[];
   close: () => Promise<void>;
 }> {
   const hubStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-hub-"));
   const hubToken = "mock-hub-secret-token";
   const registrations: Array<Record<string, unknown>> = [];
   const unregistrations: Array<Record<string, unknown>> = [];
+  let reloadCount = 0;
+  const wokenProjectIds: string[] = [];
 
   const statusPayload = {
     version: 1,
@@ -1443,6 +1451,19 @@ async function startMockMacHubServer(opts: {
       res.end(JSON.stringify({ ok: true }));
       return;
     }
+    if (req.method === "POST" && req.url === "/v1/local/projects/reload") {
+      reloadCount += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/local/projects/wake") {
+      const pid = typeof parsedBody.projectId === "string" ? parsedBody.projectId : "";
+      wokenProjectIds.push(pid);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, projectId: pid, port: 49999 }));
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
@@ -1467,6 +1488,8 @@ async function startMockMacHubServer(opts: {
     hubStateDir,
     registrations,
     unregistrations,
+    getReloadCount: () => reloadCount,
+    getWokenProjectIds: () => [...wokenProjectIds],
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(hubStateDir, { recursive: true, force: true });
@@ -1572,5 +1595,176 @@ setInterval(() => {}, 1000);
     await mockHub.close();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+test("decision endpoints: /api/hold keeps waitForDecision open while /api/reject records rejected feedback and resolves waitForDecision", async () => {
+  const dir = initTempProject("dw-decision-hold-reject-");
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "local",
+    });
+
+    const parsed = new URL(service.localUrl);
+    const origin = parsed.origin;
+    const token = service.authToken;
+
+    const sessRes = await fetch(`${origin}/api/session`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(sessRes.status, 200);
+    const sessJson = (await sessRes.json()) as {
+      session: {
+        candidates: Array<{ id: string; defaultDials: unknown; default3D: unknown }>;
+      };
+    };
+    const cand = sessJson.session.candidates[0]!;
+
+    let decisionResolved = false;
+    const waitPromise = service.waitForDecision().then((outcome) => {
+      decisionResolved = true;
+      return outcome;
+    });
+
+    const holdRes = await fetch(`${origin}/api/hold`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        selectedCandidateId: cand.id,
+        dials: cand.defaultDials,
+        dials3D: cand.default3D,
+        rejectedPatterns: [],
+        notes: "잠시 보류합니다.",
+      }),
+    });
+    assert.equal(holdRes.status, 200);
+    const holdJson = (await holdRes.json()) as {
+      ok: boolean;
+      status: string;
+      decision: string;
+      feedback: { decision?: string; notes: string };
+    };
+    assert.equal(holdJson.ok, true);
+    assert.equal(holdJson.status, "held");
+    assert.equal(holdJson.decision, "hold");
+    assert.equal(holdJson.feedback.decision, "hold");
+    assert.equal(service.getStatus().status, "held");
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(decisionResolved, false);
+
+    const rejectRes = await fetch(`${origin}/api/reject`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        selectedCandidateId: cand.id,
+        dials: cand.defaultDials,
+        dials3D: cand.default3D,
+        rejectedPatterns: ["ambiguous-comparison"],
+        notes: "대칭성과 비교 기준 재설계 필요",
+      }),
+    });
+    assert.equal(rejectRes.status, 200);
+    const rejectJson = (await rejectRes.json()) as {
+      ok: boolean;
+      status: string;
+      decision: string;
+      feedback: { decision?: string; notes: string };
+    };
+    assert.equal(rejectJson.ok, true);
+    assert.equal(rejectJson.status, "rejected");
+    assert.equal(rejectJson.decision, "reject");
+    assert.equal(rejectJson.feedback.decision, "reject");
+
+    const outcome = await waitPromise;
+    assert.equal(outcome.status, "rejected");
+    assert.equal(outcome.decision, "reject");
+    assert.equal(service.getStatus().status, "rejected");
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hub catalog: upsertPersistedHubProject and CLI hub register write 0600 projects.json and notify Mac Hub reload", async () => {
+  const dir = initTempProject("dw-hub-catalog-");
+  const mockHub = await startMockMacHubServer({ pairedPeerCount: 1 });
+  const expectedProjectId = computeHubProjectId(dir);
+
+  try {
+    const cliRun = await new Promise<{
+      status: number | null;
+      stdout: string;
+      stderr: string;
+    }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [cliBin, "hub", "register", "--project", dir, "--wake", "--json"],
+        {
+          env: {
+            ...process.env,
+            DESIGN_WORKBENCH_HUB_DIR: mockHub.hubStateDir,
+            DESIGN_WORKBENCH_NO_AUTO_HUB: "1",
+          },
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d: Buffer | string) => {
+        stdout += d.toString();
+      });
+      child.stderr.on("data", (d: Buffer | string) => {
+        stderr += d.toString();
+      });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(cliRun.status, 0, cliRun.stderr);
+
+    const parsedOut = JSON.parse(cliRun.stdout) as {
+      ok: boolean;
+      reloaded: boolean;
+      wokePort: number | null;
+      project: { projectId: string; projectSlug: string; round: number };
+      hub: { hostName: string } | null;
+    };
+    assert.equal(parsedOut.ok, true);
+    assert.equal(parsedOut.reloaded, true);
+    assert.equal(parsedOut.wokePort, 49999);
+    assert.equal(parsedOut.project.projectId, expectedProjectId);
+    assert.equal(parsedOut.hub?.hostName, "Mock Studio Mac");
+    assert.equal(mockHub.getReloadCount(), 1);
+    assert.deepEqual(mockHub.getWokenProjectIds(), [expectedProjectId]);
+
+    const projectsPath = path.join(mockHub.hubStateDir, "projects.json");
+    assert.ok(fs.existsSync(projectsPath));
+    const stat = fs.statSync(projectsPath);
+    assert.equal(stat.mode & 0o777, 0o600);
+
+    const entries = readPersistedHubProjects(mockHub.hubStateDir);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.projectId, expectedProjectId);
+
+    const updated = upsertPersistedHubProject({
+      projectDir: dir,
+      stateDir: mockHub.hubStateDir,
+      status: "rejected",
+    });
+    assert.equal(updated?.status, "rejected");
+    assert.equal(readPersistedHubProjects(mockHub.hubStateDir).length, 1);
+  } finally {
+    await mockHub.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

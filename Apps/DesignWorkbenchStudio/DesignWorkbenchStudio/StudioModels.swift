@@ -240,6 +240,12 @@ struct SessionSpec: Codable, Sendable, Equatable {
     var drafts: [SessionDraftSpec]?
 }
 
+enum FeedbackDecisionIntent: String, Codable, Sendable, Hashable {
+    case revise
+    case reject
+    case hold
+}
+
 struct FeedbackSpec: Codable, Sendable, Equatable {
     var version: Int
     var round: Int
@@ -249,6 +255,7 @@ struct FeedbackSpec: Codable, Sendable, Equatable {
     var dials3D: Dial3DSettings?
     var rejectedPatterns: [String]
     var notes: String
+    var decision: FeedbackDecisionIntent?
 }
 
 struct MountedDraftInfo: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -262,17 +269,19 @@ struct MountedDraftInfo: Codable, Sendable, Equatable, Hashable, Identifiable {
 enum ReviewStatus: String, Codable, Sendable, Hashable {
     case pending
     case feedbackReceived = "feedback_received"
+    case rejected
     case finalized
     case held
     case expired
 
     var badgeTitle: String {
         switch self {
-        case .pending: "Pending Review"
-        case .feedbackReceived: "Round 2 Requested"
-        case .finalized: "Approved & Compiled"
-        case .held: "Held"
-        case .expired: "Expired"
+        case .pending: "검토 대기"
+        case .feedbackReceived: "수정 요청됨"
+        case .rejected: "반려됨"
+        case .finalized: "승인 · 확정됨"
+        case .held: "보류 중"
+        case .expired: "만료됨"
         }
     }
 }
@@ -308,6 +317,7 @@ struct SwiftailMeta: Codable, Sendable, Equatable {
 
 struct ReviewDecisionOutcome: Codable, Sendable, Equatable {
     var status: ReviewStatus
+    var decision: String?
     var source: String
     var selectedCandidateId: String?
     var savedPath: String?
@@ -373,10 +383,13 @@ struct StudioSubmitPayload: Codable, Sendable, Equatable {
     var dials3D: Dial3DSettings?
     var rejectedPatterns: [String]
     var notes: String
+    var decision: FeedbackDecisionIntent? = nil
 }
 
 struct StudioFeedbackResponse: Codable, Sendable, Equatable {
     var ok: Bool
+    var status: ReviewStatus?
+    var decision: FeedbackDecisionIntent?
     var savedPath: String
     var feedback: FeedbackSpec
 }

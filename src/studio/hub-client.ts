@@ -4,7 +4,23 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { validateSessionSpec } from "../schema.js";
+import { resolveMountedDrafts } from "./drafts.js";
 import type { ReviewStatus, ReviewTransport } from "./server.js";
+
+export interface PersistedHubProjectEntry {
+  projectId: string;
+  projectName: string;
+  projectSlug: string;
+  projectDir: string;
+  round: number;
+  status: ReviewStatus;
+  draftCount: number;
+  updatedAt: string;
+  nodeExecPath?: string;
+  cliScriptPath?: string;
+}
 
 export interface HubDiscoveryFile {
   version: number;
@@ -455,4 +471,207 @@ export async function registerWithMacHub(
       }
     },
   };
+}
+
+function resolveDefaultCliScriptPath(): string | undefined {
+  const candidate = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "cli.js",
+  );
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
+
+function readReviewSessionStatus(projectDir: string): ReviewStatus | null {
+  const statusPath = path.join(projectDir, ".design-env", "review-session.json");
+  if (!fs.existsSync(statusPath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statusPath, "utf8")) as {
+      status?: unknown;
+    };
+    const st = parsed?.status;
+    if (
+      st === "pending" ||
+      st === "feedback_received" ||
+      st === "rejected" ||
+      st === "finalized" ||
+      st === "held" ||
+      st === "expired"
+    ) {
+      return st;
+    }
+  } catch {
+    // Ignore malformed review-session metadata
+  }
+  return null;
+}
+
+export function readPersistedHubProjects(
+  stateDir?: string,
+): PersistedHubProjectEntry[] {
+  const catalogPath = path.join(
+    stateDir ?? defaultHubStateDir(),
+    "projects.json",
+  );
+  if (!fs.existsSync(catalogPath)) {
+    return [];
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(catalogPath, "utf8")) as unknown;
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter(
+      (item): item is PersistedHubProjectEntry =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as PersistedHubProjectEntry).projectId === "string" &&
+        typeof (item as PersistedHubProjectEntry).projectDir === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function upsertPersistedHubProject(options: {
+  projectDir: string;
+  stateDir?: string;
+  status?: ReviewStatus;
+  draftPaths?: string[];
+  cliScriptPath?: string;
+  strict?: boolean;
+}): PersistedHubProjectEntry | null {
+  if (
+    Boolean(process.env.NODE_TEST_CONTEXT) &&
+    !options.stateDir &&
+    !process.env.DESIGN_WORKBENCH_HUB_DIR
+  ) {
+    return null;
+  }
+
+  const resolved = path.resolve(options.projectDir);
+  let canonicalDir = resolved;
+  try {
+    canonicalDir = fs.realpathSync.native(resolved);
+  } catch {
+    // Keep path.resolve fallback
+  }
+
+  const sessionPath = path.join(canonicalDir, ".design-env", "session.json");
+  if (!fs.existsSync(sessionPath)) {
+    if (options.strict) {
+      throw new Error(
+        `Missing ${sessionPath}. Run \`design-workbench init --project ${canonicalDir}\` first.`,
+      );
+    }
+    return null;
+  }
+
+  const rawSession = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as unknown;
+  const check = validateSessionSpec(rawSession);
+  if (!check.ok) {
+    if (options.strict) {
+      throw new Error(`Invalid session.json:\n- ${check.errors.join("\n- ")}`);
+    }
+    return null;
+  }
+
+  const session = check.value;
+  let draftCount = session.drafts?.length ?? 0;
+  try {
+    draftCount = resolveMountedDrafts(
+      canonicalDir,
+      session.drafts,
+      options.draftPaths,
+    ).length;
+  } catch {
+    // Keep declared draft count if draft path check fails outside strict validation
+  }
+
+  const projectId = computeHubProjectId(canonicalDir);
+  const status =
+    options.status ?? readReviewSessionStatus(canonicalDir) ?? "pending";
+  const cliScript = options.cliScriptPath ?? resolveDefaultCliScriptPath();
+  const entry: PersistedHubProjectEntry = {
+    projectId,
+    projectName: session.project.name,
+    projectSlug: session.project.slug,
+    projectDir: canonicalDir,
+    round: session.round,
+    status,
+    draftCount,
+    updatedAt: new Date().toISOString(),
+    nodeExecPath: process.execPath,
+    ...(cliScript ? { cliScriptPath: cliScript } : {}),
+  };
+
+  const stateDir = options.stateDir ?? defaultHubStateDir();
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const existing = readPersistedHubProjects(stateDir).filter(
+    (item) => item.projectId !== projectId,
+  );
+  const merged = [entry, ...existing].sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+
+  const targetPath = path.join(stateDir, "projects.json");
+  const tempPath = path.join(
+    stateDir,
+    `.projects.${process.pid}.${Date.now()}.json`,
+  );
+  fs.writeFileSync(tempPath, JSON.stringify(merged, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  fs.renameSync(tempPath, targetPath);
+  fs.chmodSync(targetPath, 0o600);
+  return entry;
+}
+
+export async function reloadMacHubProjects(
+  conn: MacHubConnection,
+): Promise<boolean> {
+  const reply = await localHubRequest(
+    conn.discovery.port,
+    conn.discovery.hubToken,
+    "POST",
+    "/v1/local/projects/reload",
+    {},
+    1500,
+  );
+  return Boolean(reply && reply.statusCode === 200);
+}
+
+/** Ask the local Mac Studio Hub to wake a registered idle project server on demand. */
+export async function wakeMacHubProject(
+  conn: MacHubConnection,
+  projectId: string,
+  timeoutMs = 10000,
+): Promise<number | null> {
+  const reply = await localHubRequest(
+    conn.discovery.port,
+    conn.discovery.hubToken,
+    "POST",
+    "/v1/local/projects/wake",
+    { projectId },
+    timeoutMs,
+  );
+  if (!reply || reply.statusCode !== 200) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(reply.bodyText) as { ok?: boolean; port?: number };
+    if (
+      parsed?.ok &&
+      typeof parsed.port === "number" &&
+      Number.isInteger(parsed.port) &&
+      parsed.port > 0
+    ) {
+      return parsed.port;
+    }
+  } catch {
+    // Ignore malformed responses from local hub.
+  }
+  return null;
 }

@@ -584,6 +584,104 @@ struct DesignWorkbenchStudioTests {
         #expect(pick4?.projectId == "p_one")
         #expect(store.focusedProjectId == "p_one")
     }
+
+    @Test @MainActor func submitDecisionSendsReviseRejectAndHoldIntentsAndUpdatesStatus() async throws {
+        RecordingDecisionURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecordingDecisionURLProtocol.self]
+        let client = StudioServerClient(session: URLSession(configuration: config))
+
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        store.loadSamplePreview()
+        store.isSamplePreview = false
+        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok")
+        store.reviewStatus = ReviewStatusSnapshot(
+            version: 1,
+            status: .pending,
+            round: 1,
+            projectSlug: "sample-preview",
+            transport: .hub,
+            startedAt: "2026-12-07T18:00:00Z",
+            expiresAt: nil,
+            closedAt: nil,
+            drafts: [],
+            remotedebug: nil,
+            swiftail: nil,
+            lastEvent: nil
+        )
+        store.notes = "시안 대칭성 보완 요청"
+
+        await store.submitDecision(.revise)
+        #expect(store.reviewStatus?.status == .feedbackReceived)
+        #expect(store.statusBanner?.contains("수정 요청") == true)
+
+        await store.submitDecision(.hold)
+        #expect(store.reviewStatus?.status == .held)
+        #expect(store.statusBanner?.contains("보류") == true)
+
+        await store.submitDecision(.reject)
+        #expect(store.reviewStatus?.status == .rejected)
+        #expect(store.statusBanner?.contains("반려") == true)
+
+        let recorded = RecordingDecisionURLProtocol.recordedDecisions()
+        #expect(recorded == ["revise", "hold", "reject"])
+    }
+
+    @Test @MainActor func hubProjectCatalogShowsIdleListWithoutAutoHijackAndSupportsReturnToProjectList() {
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackMockURLProtocol.self]
+        let client = StudioServerClient(session: URLSession(configuration: config))
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+
+        let nightRunIdle = HubProjectSummary(
+            projectId: "p_nightrun",
+            projectName: "NightRun",
+            projectSlug: "nightrun",
+            projectDir: "/Volumes/eyedisk/develop/games/NightRun",
+            transport: .hub,
+            status: .feedbackReceived,
+            round: 1,
+            activity: .idle,
+            draftCount: 6,
+            updatedAt: "2026-12-07T18:40:00Z",
+            expiresAt: nil,
+            localPort: nil,
+            lastError: nil
+        )
+
+        let initialPick = store.applyHubProjectsUpdate([nightRunIdle], hostName: "oozoofrog Mac")
+        #expect(initialPick == nil)
+        #expect(store.focusedProjectId == nil)
+        #expect(store.hubProjects.count == 1)
+
+        var nightRunLive = nightRunIdle
+        nightRunLive.activity = .live
+        nightRunLive.localPort = 4399
+        let livePick = store.applyHubProjectsUpdate([nightRunLive])
+        #expect(livePick?.projectId == "p_nightrun")
+        #expect(store.focusedProjectId == "p_nightrun")
+
+        store.loadSamplePreview()
+        store.isSamplePreview = false
+        store.returnToProjectList()
+        #expect(store.userBrowsingProjectList == true)
+        #expect(store.focusedProjectId == nil)
+        #expect(store.session == nil)
+
+        let whileBrowsing = store.applyHubProjectsUpdate([nightRunLive])
+        #expect(whileBrowsing == nil)
+        #expect(store.unseenLiveAnnouncement?.projectId == "p_nightrun")
+    }
 }
 
 private final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
@@ -736,4 +834,75 @@ private final class InMemoryByteStreamConnection: ByteStreamConnection, @uncheck
     func finishWriting() async throws {}
     func close() async {}
     func abort() async {}
+}
+
+private final class RecordingDecisionURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var capturedDecisions: [String] = []
+
+    static func reset() {
+        lock.withLock { capturedDecisions.removeAll() }
+    }
+
+    static func recordedDecisions() -> [String] {
+        lock.withLock { capturedDecisions }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var bodyData = request.httpBody ?? Data()
+        if bodyData.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buf, maxLength: buf.count)
+                if count <= 0 { break }
+                bodyData.append(contentsOf: buf[0..<count])
+            }
+        }
+
+        let payload = (try? JSONDecoder().decode(StudioSubmitPayload.self, from: bodyData))
+        let decisionRaw = payload?.decision?.rawValue ?? "revise"
+        if request.url?.path == "/api/feedback" {
+            Self.lock.withLock { Self.capturedDecisions.append(decisionRaw) }
+        }
+
+        let statusRaw: String = switch decisionRaw {
+        case "reject": "rejected"
+        case "hold": "held"
+        default: "feedback_received"
+        }
+
+        let responseObj: [String: Any] = [
+            "ok": true,
+            "status": statusRaw,
+            "decision": decisionRaw,
+            "savedPath": ".design-env/feedback.json",
+            "feedback": [
+                "version": 1,
+                "round": 1,
+                "timestamp": "2026-12-07T18:50:00Z",
+                "selectedCandidateId": payload?.selectedCandidateId ?? "warm-folio",
+                "dials": ["density": 38, "warmth": 68, "borderClarity": 52, "roundness": 58, "motion": 46],
+                "rejectedPatterns": payload?.rejectedPatterns ?? [],
+                "notes": payload?.notes ?? "",
+                "decision": decisionRaw
+            ]
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: responseObj)) ?? Data("{}".utf8)
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

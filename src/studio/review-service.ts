@@ -12,6 +12,7 @@ import {
   ensureMacHubRunning,
   probeMacHub,
   registerWithMacHub,
+  upsertPersistedHubProject,
 } from "./hub-client.js";
 import {
   type RemoteDebugLinkResult,
@@ -636,6 +637,7 @@ export async function startReviewService(
     onDecision: (outcome) => {
       if (
         outcome.status === "feedback_received" ||
+        outcome.status === "rejected" ||
         outcome.status === "finalized"
       ) {
         resolveWait(outcome);
@@ -656,6 +658,18 @@ export async function startReviewService(
     if (ttlTimer) {
       clearTimeout(ttlTimer);
       ttlTimer = null;
+    }
+    if (!hubDisabled) {
+      try {
+        upsertPersistedHubProject({
+          projectDir: absProject,
+          stateDir: options.hubStateDir,
+          status: serverHandle.getStatus().status,
+          draftPaths: options.drafts,
+        });
+      } catch {
+        // Non-fatal Hub catalog persistence
+      }
     }
     if (hubRegistration) {
       let finalSnapshot: Record<string, unknown> | null = null;
@@ -773,6 +787,18 @@ export async function startReviewService(
         : null;
 
     let hubMeta: HubMeta | null = null;
+    if (!hubDisabled) {
+      try {
+        upsertPersistedHubProject({
+          projectDir: absProject,
+          stateDir: options.hubStateDir,
+          status: serverHandle.getStatus().status,
+          draftPaths: options.drafts,
+        });
+      } catch {
+        // Non-fatal Hub catalog persistence
+      }
+    }
     if (hubConn && validatedSession) {
       const reg = await registerWithMacHub(
         hubConn,

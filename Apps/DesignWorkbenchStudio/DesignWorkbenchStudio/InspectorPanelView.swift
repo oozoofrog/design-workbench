@@ -3,7 +3,6 @@ import SwiftUI
 struct InspectorPanelView: View {
     @Bindable var store: StudioAppStore
     @State private var customRejectedPattern: String = ""
-    @State private var showApproveConfirm: Bool = false
 
     private let suggestedRejections = [
         "Generic blue glassmorphic gradient",
@@ -30,25 +29,37 @@ struct InspectorPanelView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .confirmationDialog(
-            "Approve & Compile Design Tokens?",
-            isPresented: $showApproveConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Approve & Compile") {
-                Task { await store.approveAndCompile() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Writes .design-env/decisions.json and compiles target tokens into the project.")
-        }
     }
 
     @ViewBuilder
     private var candidateSummaryCard: some View {
         if let candidate = store.selectedCandidate {
             GroupBox {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let candidates = store.session?.candidates, candidates.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(candidates) { option in
+                                    let active = option.id == candidate.id
+                                    Button {
+                                        store.selectedCandidateId = option.id
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Circle()
+                                                .fill(Color(hex: option.palette.light.accent))
+                                                .frame(width: 8, height: 8)
+                                            Text(option.name)
+                                                .font(.caption.weight(active ? .semibold : .regular))
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(active ? .accentColor : .secondary)
+                                    .controlSize(.mini)
+                                }
+                            }
+                        }
+                    }
+
                     HStack {
                         Text(candidate.name)
                             .font(.headline)
@@ -70,7 +81,7 @@ struct InspectorPanelView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } label: {
-                Label("Direction", systemImage: "sparkles")
+                Label("후보 방향", systemImage: "sparkles")
             }
         }
     }
@@ -188,31 +199,13 @@ struct InspectorPanelView: View {
     private var decisionActionsSection: some View {
         VStack(spacing: 10) {
             if store.isSamplePreview {
-                Text("Sample preview mode is local only. Connect a live review URL to submit decisions.")
+                Text("샘플 미리보기 모드입니다. 실제 리뷰 서버에 연결하면 결정을 전송할 수 있습니다.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    Task { await store.submitRound2Feedback() }
-                } label: {
-                    Label("Round 2", systemImage: "arrow.triangle.2.circlepath")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(store.isSamplePreview || store.activeTarget == nil || store.isSubmitting)
-
-                Button {
-                    showApproveConfirm = true
-                } label: {
-                    Label("Approve", systemImage: "checkmark.seal.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.isSamplePreview || store.activeTarget == nil || store.isSubmitting)
-            }
+            DecisionActionBarView(store: store, layout: .inspectorStack)
         }
     }
 
@@ -254,5 +247,168 @@ struct InspectorPanelView: View {
                 store.dials3D = current
             }
         )
+    }
+}
+
+struct DecisionActionBarView: View {
+    enum LayoutStyle {
+        case inspectorStack
+        case compactBar
+    }
+
+    @Bindable var store: StudioAppStore
+    let layout: LayoutStyle
+
+    @State private var showApproveConfirm: Bool = false
+    @State private var showRejectConfirm: Bool = false
+
+    private var actionsDisabled: Bool {
+        store.isSamplePreview || store.activeTarget == nil || store.isSubmitting
+    }
+
+    var body: some View {
+        Group {
+            switch layout {
+            case .inspectorStack:
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await store.submitDecision(.revise) }
+                        } label: {
+                            Label("수정 요청", systemImage: "arrow.triangle.2.circlepath")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(actionsDisabled)
+
+                        Button {
+                            showApproveConfirm = true
+                        } label: {
+                            Label("승인 · 확정", systemImage: "checkmark.seal.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(actionsDisabled)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await store.submitDecision(.hold) }
+                        } label: {
+                            Label("보류", systemImage: "pause.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(actionsDisabled)
+
+                        Button {
+                            showRejectConfirm = true
+                        } label: {
+                            Label("반려", systemImage: "xmark.octagon")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(actionsDisabled)
+                    }
+                }
+            case .compactBar:
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let candidate = store.selectedCandidate {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Color(hex: candidate.palette.light.accent))
+                                    .frame(width: 8, height: 8)
+                                Text(candidate.name)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.quaternary.opacity(0.6), in: Capsule())
+                        }
+                        if let status = store.reviewStatus?.status {
+                            Text(status.badgeTitle)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                        }
+                        TextField("수정·반려·보류 메모 입력...", text: $store.notes)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await store.submitDecision(.hold) }
+                            } label: {
+                                Label("보류", systemImage: "pause.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(actionsDisabled)
+
+                            Button {
+                                showRejectConfirm = true
+                            } label: {
+                                Label("반려", systemImage: "xmark.octagon")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                            .controlSize(.small)
+                            .disabled(actionsDisabled)
+
+                            Button {
+                                Task { await store.submitDecision(.revise) }
+                            } label: {
+                                Label("수정 요청", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(actionsDisabled)
+
+                            Button {
+                                showApproveConfirm = true
+                            } label: {
+                                Label("승인 · 확정", systemImage: "checkmark.seal.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(actionsDisabled)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
+        }
+        .confirmationDialog(
+            "현재 시안을 승인 · 확정하고 토큰을 컴파일할까요?",
+            isPresented: $showApproveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("승인 · 확정") {
+                Task { await store.approveAndCompile() }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text(".design-env/decisions.json 을 저장하고 디자인 토큰을 생성합니다.")
+        }
+        .confirmationDialog(
+            "현재 시안을 반려할까요?",
+            isPresented: $showRejectConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("반려 제출", role: .destructive) {
+                Task { await store.submitDecision(.reject) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("작성한 검토 메모와 제외 패턴을 .design-env/feedback.json 에 반려 사유로 기록합니다.")
+        }
     }
 }

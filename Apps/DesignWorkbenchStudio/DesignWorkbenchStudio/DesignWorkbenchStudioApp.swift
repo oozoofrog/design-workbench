@@ -108,6 +108,11 @@ private struct StudioMenuBarContent: View {
 
         Divider()
 
+        Button("프로젝트 폴더 추가...") {
+            openMainWindow()
+            store.macHub?.promptAndRegisterProjectFolder()
+        }
+
         Button("기기 페어링...") {
             openMainWindow()
             store.showPairingSheet = true
