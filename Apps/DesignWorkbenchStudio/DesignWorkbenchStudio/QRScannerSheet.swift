@@ -166,7 +166,7 @@ struct QRScannerSheet: View {
                 .foregroundStyle(.secondary)
             Text("QR scanning is available on iPhone and iPad.")
                 .font(.headline)
-            Text("Paste the design-workbench:// or https:// review URL directly in the connection field.")
+            Text("Mac의 Design Studio에서 '기기 페어링...' QR 코드를 열고 iPhone 또는 iPad로 스캔하세요.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

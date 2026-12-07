@@ -616,6 +616,32 @@ struct DesignWorkbenchStudioTests {
         #expect(whileBrowsing == nil)
         #expect(store.unseenLiveAnnouncement?.projectId == "p_nightrun")
     }
+
+    @Test func loopbackDraftLoaderInjectsAuthOnSubresourcesAndPreserves302Redirect() async throws {
+        MockDraftLoaderURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockDraftLoaderURLProtocol.self]
+        let target = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:49123")!, token: "loopback-secret-tok")
+        let loader = DraftSchemeHandler.makeLoopbackLoader(target: target, configuration: config)
+
+        let assetReq = URLRequest(url: URL(string: "http://127.0.0.1/drafts/bundle/app.js?v=2")!)
+        let (assetResp, assetData) = try await loader(assetReq)
+        #expect(assetResp.statusCode == 200)
+        #expect(String(data: assetData, encoding: .utf8) == "console.log('ok');")
+
+        let redirectReq = URLRequest(url: URL(string: "http://127.0.0.1/drafts/bundle")!)
+        let (redirectResp, _) = try await loader(redirectReq)
+        #expect(redirectResp.statusCode == 302)
+        #expect(redirectResp.value(forHTTPHeaderField: "Location") == "/drafts/bundle/")
+
+        let captured = MockDraftLoaderURLProtocol.capturedRequests()
+        #expect(captured.count == 2)
+        #expect(captured[0].url == "http://127.0.0.1:49123/drafts/bundle/app.js?v=2")
+        #expect(captured[0].authHeader == "Bearer loopback-secret-tok")
+        #expect(captured[0].reviewTokenHeader == "loopback-secret-tok")
+        #expect(captured[1].url == "http://127.0.0.1:49123/drafts/bundle")
+        #expect(captured[1].authHeader == "Bearer loopback-secret-tok")
+    }
 }
 
 private final class MockStudioURLProtocol: URLProtocol, @unchecked Sendable {
@@ -818,6 +844,66 @@ private final class RecordingDecisionURLProtocol: URLProtocol, @unchecked Sendab
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MockDraftLoaderURLProtocol: URLProtocol, @unchecked Sendable {
+    struct Captured {
+        let url: String
+        let authHeader: String?
+        let reviewTokenHeader: String?
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var captured: [Captured] = []
+
+    static func reset() {
+        lock.withLock { captured.removeAll() }
+    }
+
+    static func capturedRequests() -> [Captured] {
+        lock.withLock { captured }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let path = request.url?.path ?? "/"
+        Self.lock.withLock {
+            Self.captured.append(
+                Captured(
+                    url: request.url?.absoluteString ?? "",
+                    authHeader: request.value(forHTTPHeaderField: "Authorization"),
+                    reviewTokenHeader: request.value(forHTTPHeaderField: "X-Review-Token")
+                )
+            )
+        }
+
+        if path == "/drafts/bundle" {
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": "/drafts/bundle/"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        let body = Data("console.log('ok');".utf8)
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/javascript; charset=utf-8"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
 

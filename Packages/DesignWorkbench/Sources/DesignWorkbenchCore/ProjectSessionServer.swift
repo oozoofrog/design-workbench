@@ -205,6 +205,16 @@ public actor ProjectSessionServer {
         sseClients.removeAll()
         status.closedAt = isoTimestamp()
         Self.persist(status, absProject: absProject, enabled: options.persistReviewSession)
+        let pendingWaiters = waiters
+        waiters.removeAll()
+        let fallback = resolvedDecision ?? ReviewDecisionOutcome(
+            status: .expired, decision: nil, source: .ttl, at: status.closedAt ?? isoTimestamp())
+        if resolvedDecision == nil {
+            resolvedDecision = fallback
+        }
+        for waiter in pendingWaiters {
+            waiter.resume(returning: fallback)
+        }
     }
 
     public var isClosed: Bool { closed }

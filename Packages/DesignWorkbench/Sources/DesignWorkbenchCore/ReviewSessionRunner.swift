@@ -196,7 +196,12 @@ public actor ReviewSessionRunner {
 
     /// Persists the final catalog status, unregisters (with the last session snapshot), and stops the server.
     public func close() async {
-        guard !closed else { return }
+        if closed {
+            if !closeFinished {
+                await withCheckedContinuation { closeWaiters.append($0) }
+            }
+            return
+        }
         closed = true
         ttlTask?.cancel()
         ttlTask = nil

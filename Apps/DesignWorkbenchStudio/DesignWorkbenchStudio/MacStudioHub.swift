@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import CryptoKit
+import Darwin
 import DesignWorkbenchSwiftailKit
 import Foundation
 import Network
@@ -724,7 +725,13 @@ final class MacStudioHub {
     }
 
     func registerProjectDirectory(_ dirURL: URL) async {
-        let canonicalPath = dirURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalPath: String
+        if let resolvedPtr = Darwin.realpath(dirURL.path, nil) {
+            canonicalPath = String(cString: resolvedPtr)
+            free(resolvedPtr)
+        } else {
+            canonicalPath = dirURL.resolvingSymlinksInPath().standardizedFileURL.path
+        }
         let projectDirURL = URL(fileURLWithPath: canonicalPath, isDirectory: true)
         let sessionURL = projectDirURL.appendingPathComponent(".design-env/session.json")
         guard FileManager.default.fileExists(atPath: sessionURL.path) else {
@@ -1055,15 +1062,27 @@ final class MacStudioHub {
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(15))
                         if Task.isCancelled { break }
-                        try await conn.write(Array(": keepalive\n\n".utf8))
+                        do {
+                            try await conn.write(Array(": keepalive\n\n".utf8))
+                        } catch {
+                            await backend.unsubscribe(subId)
+                            await conn.abort()
+                            break
+                        }
                     }
                 }
-                for await chunk in stream {
-                    try await conn.write(Array(chunk))
+                do {
+                    for await chunk in stream {
+                        try await conn.write(Array(chunk))
+                    }
+                    keepaliveTask.cancel()
+                    await backend.unsubscribe(subId)
+                    await conn.close()
+                } catch {
+                    keepaliveTask.cancel()
+                    await backend.unsubscribe(subId)
+                    await conn.abort()
                 }
-                keepaliveTask.cancel()
-                await backend.unsubscribe(subId)
-                await conn.close()
                 return
             }
 

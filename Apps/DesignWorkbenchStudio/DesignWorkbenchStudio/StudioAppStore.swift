@@ -237,9 +237,10 @@ final class StudioAppStore {
     }
 
     func draftURL(for draft: MountedDraftInfo) -> URL? {
-        if let focusedProjectId, activeDraftSchemeLoader != nil {
+        if activeDraftSchemeLoader != nil {
+            let scopeId = focusedProjectId ?? "local"
             let path = draft.url.hasPrefix("/") ? draft.url : "/\(draft.url)"
-            return URL(string: "\(StudioHubConstants.draftScheme)://\(focusedProjectId)\(path)")
+            return URL(string: "\(StudioHubConstants.draftScheme)://\(scopeId)\(path)")
         }
         guard let activeTarget else { return nil }
         return URL(string: draft.url, relativeTo: activeTarget.baseURL)?.absoluteURL
@@ -467,8 +468,8 @@ final class StudioAppStore {
                 : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
             return
         }
-        connectionPhase = .failed("리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 Node CLI를 확인해 주세요.")
-        actionError = "리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 Node CLI를 확인해 주세요."
+        connectionPhase = .failed("리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 design-workbench CLI를 확인해 주세요.")
+        actionError = "리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 design-workbench CLI를 확인해 주세요."
         #elseif os(iOS)
         guard let iosHubClient else { return }
         self.client = StudioServerClient(transport: iosHubClient.makeTransport(projectId: project.projectId))
@@ -582,9 +583,11 @@ final class StudioAppStore {
         isSamplePreview = false
         if !preserveHubFocus {
             client = defaultClient
-            activeDraftSchemeLoader = nil
             focusedProjectId = nil
             lastFocusedActivity = nil
+        }
+        if activeDraftSchemeLoader == nil || !preserveHubFocus {
+            activeDraftSchemeLoader = DraftSchemeHandler.makeLoopbackLoader(target: target)
         }
         activeTarget = target
         lastServerRevision = -1
