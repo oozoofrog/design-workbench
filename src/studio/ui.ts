@@ -929,6 +929,87 @@ export function renderStudioHtml(): string {
       box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
     }
 
+    .studio-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .studio-modal-backdrop.open {
+      display: flex;
+    }
+
+    .studio-modal {
+      width: min(440px, 100%);
+      background: var(--studio-surface);
+      color: var(--studio-text);
+      border: 1px solid var(--studio-border-strong);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .studio-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .studio-modal-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .studio-qr-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #FFFFFF;
+      border: 1px solid var(--studio-border);
+    }
+
+    .studio-qr-box img {
+      display: block;
+      width: 200px;
+      height: 200px;
+    }
+
+    .studio-modal-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .studio-modal-link {
+      display: block;
+      text-align: center;
+      text-decoration: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--studio-accent);
+      color: #FFFFFF;
+    }
+
+    .studio-copy-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
     @media (max-width: 1120px) {
       .workbench { grid-template-columns: 1fr; }
       .inspector { border-left: 0; border-top: 1px solid var(--studio-border); }
@@ -1008,6 +1089,7 @@ export function renderStudioHtml(): string {
       <span class="meta-pill" id="reviewTransportPill" style="display:none"></span>
     </div>
     <div class="topbar-controls">
+      <button class="toggle-btn" id="openStudioAppTrigger" type="button">Design Studio 앱으로 열기</button>
       <div class="seg-group" role="group" aria-label="Color Mode">
         <button class="seg-btn active" id="modeLightBtn" type="button">Light</button>
         <button class="seg-btn" id="modeDarkBtn" type="button">Dark</button>
@@ -1147,6 +1229,27 @@ export function renderStudioHtml(): string {
       </div>
     </aside>
   </main>
+
+  <div class="studio-modal-backdrop" id="studioAppModal" role="dialog" aria-modal="true" aria-labelledby="studioAppModalTitle">
+    <div class="studio-modal">
+      <div class="studio-modal-head">
+        <span class="studio-modal-title" id="studioAppModalTitle">Design Studio 앱으로 열기</span>
+        <button class="toggle-btn" id="closeStudioAppModal" type="button">닫기</button>
+      </div>
+      <div class="studio-qr-box">
+        <img id="studioAppQrImg" alt="Design Studio QR" width="200" height="200" />
+        <span class="section-sub">iPhone · iPad Design Studio 앱에서 QR 스캔 또는 아래 버튼 탭</span>
+      </div>
+      <div class="studio-modal-actions">
+        <a class="studio-modal-link" id="openStudioAppDirectLink" href="#">Design Studio 앱 실행 (iPad · iPhone · Mac)</a>
+        <div class="studio-copy-row">
+          <button class="btn-secondary" id="copyAppUrlBtn" type="button">앱 딥링크 복사</button>
+          <button class="btn-secondary" id="copyWebUrlBtn" type="button">웹 링크 복사</button>
+        </div>
+        <div class="section-sub" id="studioAppModalNote" style="word-break:break-all;"></div>
+      </div>
+    </div>
+  </div>
 
   <script>
     const REJECT_PATTERNS = [
@@ -2136,6 +2239,63 @@ export function renderStudioHtml(): string {
         render3DViewport();
       });
       window.addEventListener("resize", () => { if (state.dials3D) render3DViewport(); });
+
+      const modal = document.getElementById("studioAppModal");
+      const openBtn = document.getElementById("openStudioAppTrigger");
+      const closeBtn = document.getElementById("closeStudioAppModal");
+      const directLink = document.getElementById("openStudioAppDirectLink");
+      const qrImg = document.getElementById("studioAppQrImg");
+      const modalNote = document.getElementById("studioAppModalNote");
+      const copyAppBtn = document.getElementById("copyAppUrlBtn");
+      const copyWebBtn = document.getElementById("copyWebUrlBtn");
+      let activeConnectInfo = null;
+      let activeQrBlobUrl = null;
+
+      openBtn.addEventListener("click", async () => {
+        modal.classList.add("open");
+        modalNote.textContent = "연결 정보를 불러오는 중...";
+        try {
+          const infoRes = await apiFetch("/api/review/connect-info");
+          if (infoRes.ok) {
+            activeConnectInfo = await infoRes.json();
+            directLink.href = activeConnectInfo.appUrl;
+            modalNote.textContent = activeConnectInfo.remoteUrl;
+          }
+          const qrRes = await apiFetch("/api/review/qr.svg");
+          if (qrRes.ok) {
+            const svgText = await qrRes.text();
+            if (activeQrBlobUrl) URL.revokeObjectURL(activeQrBlobUrl);
+            activeQrBlobUrl = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+            qrImg.src = activeQrBlobUrl;
+          }
+        } catch (err) {
+          modalNote.textContent = "연결 정보 로드 실패: " + String(err);
+        }
+      });
+
+      const closeModal = () => { modal.classList.remove("open"); };
+      closeBtn.addEventListener("click", closeModal);
+      modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+
+      const copyText = async (btn, text, fallbackLabel) => {
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          const orig = btn.textContent;
+          btn.textContent = "복사됨!";
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        } catch {
+          modalNote.textContent = text;
+          btn.textContent = fallbackLabel;
+        }
+      };
+
+      copyAppBtn.addEventListener("click", () => {
+        copyText(copyAppBtn, activeConnectInfo && activeConnectInfo.appUrl, "아래 주소 선택");
+      });
+      copyWebBtn.addEventListener("click", () => {
+        copyText(copyWebBtn, activeConnectInfo && activeConnectInfo.remoteUrl, "아래 주소 선택");
+      });
     }
 
     async function boot() {

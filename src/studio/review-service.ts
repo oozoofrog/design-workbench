@@ -37,6 +37,8 @@ export interface StartReviewServiceOptions {
   token?: string;
   remotedebug?: boolean;
   pushAppLink?: boolean;
+  useAppReviewUrl?: boolean;
+  linkTimeoutMs?: number;
   rdProject?: string;
   rdBin?: string;
   cloudflaredBin?: string;
@@ -44,7 +46,9 @@ export interface StartReviewServiceOptions {
   swiftailBin?: string;
   swiftailHostname?: string;
   swiftailTimeoutMs?: number;
+  swiftailLoginTimeoutMs?: number;
   onSwiftailEvent?: (event: SwiftailBridgeEvent) => void;
+  onWarning?: (message: string) => void;
 }
 
 export interface ReviewServiceHandle {
@@ -297,6 +301,7 @@ async function spawnSwiftailBridge(
   localOrigin: string,
   hostname: string,
   timeoutMs: number,
+  loginTimeoutMs: number,
   onEvent?: (event: SwiftailBridgeEvent) => void,
 ): Promise<{ child: ChildProcess; publicUrl: string; owner?: string }> {
   const child = spawn(
@@ -316,6 +321,8 @@ async function spawnSwiftailBridge(
     let capturedLogs = "";
     let stdoutBuf = "";
     let stderrBuf = "";
+    let activeTimeoutMs = timeoutMs;
+    let timer: NodeJS.Timeout;
 
     const finishReject = (err: Error) => {
       if (settled) {
@@ -340,13 +347,36 @@ async function spawnSwiftailBridge(
       resolve({ child, publicUrl, ...(owner ? { owner } : {}) });
     };
 
+    const armTimer = (nextMs: number) => {
+      clearTimeout(timer);
+      activeTimeoutMs = nextMs;
+      timer = setTimeout(() => {
+        finishReject(
+          new Error(
+            `Timed out waiting ${activeTimeoutMs}ms for Swiftail bridge URL. Logs:\n${capturedLogs}`,
+          ),
+        );
+      }, activeTimeoutMs);
+    };
+
+    armTimer(timeoutMs);
+
     const handleLine = (line: string) => {
       const ev = parseSwiftailBridgeLine(line);
       if (!ev) {
         return;
       }
       onEvent?.(ev);
-      if (ev.event === "ready") {
+      if (ev.event === "needs_login" || ev.event === "needs_approval") {
+        if (loginTimeoutMs > activeTimeoutMs) {
+          armTimer(loginTimeoutMs);
+        }
+      } else if (ev.event === "waiting_certificate") {
+        const certMs = Math.max(activeTimeoutMs, 180_000);
+        if (certMs > activeTimeoutMs) {
+          armTimer(certMs);
+        }
+      } else if (ev.event === "ready") {
         finishResolve(ev.url, ev.owner);
       } else if (ev.event === "error") {
         finishReject(new Error(`Swiftail bridge error: ${ev.message}`));
@@ -368,14 +398,6 @@ async function spawnSwiftailBridge(
         handleLine(line);
       }
     };
-
-    const timer = setTimeout(() => {
-      finishReject(
-        new Error(
-          `Timed out waiting ${timeoutMs}ms for Swiftail bridge URL. Logs:\n${capturedLogs}`,
-        ),
-      );
-    }, timeoutMs);
 
     child.stdout?.on("data", (c: Buffer) => consume(c, false));
     child.stderr?.on("data", (c: Buffer) => consume(c, true));
@@ -537,11 +559,15 @@ export async function startReviewService(
     let swiftailMeta: SwiftailMeta | null = null;
 
     if (transport === "swiftail" && swiftailBin) {
+      const baseTimeoutMs = options.swiftailTimeoutMs ?? 60_000;
+      const loginTimeoutMs =
+        options.swiftailLoginTimeoutMs ?? Math.max(baseTimeoutMs, 300_000);
       const sw = await spawnSwiftailBridge(
         swiftailBin,
         localOrigin,
         options.swiftailHostname ?? "design-workbench-mac",
-        options.swiftailTimeoutMs ?? 60_000,
+        baseTimeoutMs,
+        loginTimeoutMs,
         options.onSwiftailEvent,
       );
       tunnelChild = sw.child;
@@ -575,6 +601,7 @@ export async function startReviewService(
 
     const remoteUrl = `${remoteBaseUrl}/?t=${encodeURIComponent(authToken)}`;
     const appUrl = `design-workbench://connect?url=${encodeURIComponent(remoteUrl)}`;
+    serverHandle.setConnectUrls({ remoteUrl, appUrl });
 
     const sessionForIntegration =
       options.remotedebug || options.pushAppLink
@@ -587,6 +614,8 @@ export async function startReviewService(
         projectDir: absProject,
         session: sessionForIntegration,
         remoteUrl,
+        appUrl,
+        useAppReviewUrl: options.useAppReviewUrl,
         localPort: serverHandle.port,
         callbackToken,
         drafts: serverHandle.drafts,
@@ -609,7 +638,13 @@ export async function startReviewService(
         title: `${sessionForIntegration.project.name} · Studio 앱 열기`,
         rdBin: options.rdBin,
         rdProject: options.rdProject,
+        timeoutMs: options.linkTimeoutMs,
       });
+      if (!pushedLink.ok) {
+        options.onWarning?.(
+          `[remotedebug] Warning: --push-app-link skipped (${pushedLink.error ?? "failed"}); deep link is available in Web Studio and review summary.`,
+        );
+      }
     }
 
     ttlTimer = setTimeout(() => {

@@ -1124,3 +1124,124 @@ process.exit(2);
     fs.rmSync(mockBinDir, { recursive: true, force: true });
   }
 });
+
+test("resilient --push-app-link, --app-review-url, Web Studio connect-info/QR SVG, and Swiftail needs_login timeout extension", async () => {
+  const dir = initTempProject("dw-resilient-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-resilient-"));
+  const capturedReviewPath = path.join(mockBinDir, "review-payload.json");
+  const mockRd = path.join(mockBinDir, "rd");
+  const mockSw = path.join(mockBinDir, "design-workbench-swiftail");
+
+  fs.writeFileSync(
+    mockRd,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const args = process.argv.slice(1);
+if (args[0] === "status") {
+  console.log(JSON.stringify({ ok: true, sharing: true, projects: [{ name: "Audio Synth", container: ${JSON.stringify(dir)} }] }));
+  process.exit(0);
+} else if (args[0] === "review") {
+  fs.copyFileSync(args[1], ${JSON.stringify(capturedReviewPath)});
+  console.log(JSON.stringify({ ok: true, reviewId: "rev_resilient_1", itemId: "audio-synth-round-1", revision: 1 }));
+  process.exit(0);
+} else if (args[0] === "link") {
+  setTimeout(() => { process.exit(0); }, 2000);
+} else {
+  process.exit(1);
+}
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  fs.writeFileSync(
+    mockSw,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+console.log(JSON.stringify({ event: "needs_login", loginUrl: "https://login.tailscale.com/a/mock-login" }));
+setTimeout(() => {
+  console.log(JSON.stringify({ event: "ready", url: "https://dw-resilient.tail0001.ts.net", owner: "owner@example.com" }));
+}, 700);
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const warnings: string[] = [];
+  const swiftailEvents: string[] = [];
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "swiftail",
+      swiftailBin: mockSw,
+      swiftailTimeoutMs: 500,
+      swiftailLoginTimeoutMs: 2500,
+      onSwiftailEvent: (ev) => swiftailEvents.push(ev.event),
+      remotedebug: true,
+      pushAppLink: true,
+      useAppReviewUrl: true,
+      linkTimeoutMs: 250,
+      rdBin: mockRd,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    assert.deepEqual(swiftailEvents, ["needs_login", "ready"]);
+    assert.equal(service.transport, "swiftail");
+    assert.ok(service.remoteUrl.startsWith("https://dw-resilient.tail0001.ts.net/?t="));
+    assert.ok(service.appUrl.startsWith("design-workbench://connect?url="));
+    assert.equal(service.pushedLink?.ok, false);
+    assert.ok(warnings.some((w) => w.includes("--push-app-link skipped")));
+
+    const submitted = JSON.parse(fs.readFileSync(capturedReviewPath, "utf8")) as {
+      review_url: string;
+      summary: string;
+    };
+    assert.equal(submitted.review_url, service.appUrl);
+    assert.ok(submitted.summary.includes("design-workbench://connect?url="));
+
+    const jsonOut = service.toJsonPayload();
+    assert.equal(jsonOut.ok, true);
+    assert.equal((jsonOut.pushedLink as { ok: boolean }).ok, false);
+
+    // Web Studio connect-info, QR SVG, and HTML launcher UI
+    const infoRes = await fetch(`http://127.0.0.1:${service.port}/api/review/connect-info`, {
+      headers: { Authorization: `Bearer ${service.authToken}` },
+    });
+    assert.equal(infoRes.status, 200);
+    const infoJson = (await infoRes.json()) as {
+      ok: boolean;
+      remoteUrl: string;
+      appUrl: string;
+    };
+    assert.equal(infoJson.ok, true);
+    assert.equal(infoJson.remoteUrl, service.remoteUrl);
+    assert.equal(infoJson.appUrl, service.appUrl);
+
+    const qrRes = await fetch(`http://127.0.0.1:${service.port}/api/review/qr.svg`, {
+      headers: { Authorization: `Bearer ${service.authToken}` },
+    });
+    assert.equal(qrRes.status, 200);
+    assert.ok((qrRes.headers.get("content-type") ?? "").includes("image/svg+xml"));
+    const svg = await qrRes.text();
+    assert.ok(svg.includes("<svg") && svg.includes("<path d=\"M"));
+
+    const htmlRes = await fetch(`http://127.0.0.1:${service.port}/`, {
+      headers: { "X-Review-Token": service.authToken },
+    });
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('id="openStudioAppTrigger"'));
+    assert.ok(html.includes('id="openStudioAppDirectLink"'));
+    assert.ok(html.includes('id="studioAppQrImg"'));
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});

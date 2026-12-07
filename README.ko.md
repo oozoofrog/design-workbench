@@ -58,8 +58,8 @@ node dist/cli.js studio --project /tmp/my-synth-app
 
 ```sh
 design-workbench init [--project <dir>] [--example]
-design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--wait] [--json]
-design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--wait] [--json] [--open]
+design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--app-review-url] [--wait] [--json]
+design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--push-app-link] [--app-review-url] [--wait] [--json] [--open]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -71,8 +71,8 @@ design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-
 - **시안 마운트 (`--draft` / `session.drafts`)**: 프로젝트 내부의 HTML 시안 또는 정적 번들 폴더를 `/drafts/<id>`에 마운트해 스튜디오 상단 시안 탭(iPad/모바일 폭 프리셋 및 전체 화면 열기 포함)에서 즉시 탐색할 수 있습니다. 프로젝트 외부 경로·심볼릭 링크 탈출은 차단됩니다.
 - **토큰 인증**: 원격 전송(`swiftail`, `cloudflared`, `lan`, `review`)은 32바이트 랜덤 토큰을 요구하며, 초기 `?t=<token>` 접속 시 `HttpOnly; SameSite=Lax` 쿠키를 설정한 뒤 토큰이 제거된 URL로 리다이렉트합니다.
 - **실시간 SSE 양방향 동기화 및 네이티브 앱 (`Apps/DesignWorkbenchStudio`)**: `GET /api/events`(SSE)와 `POST /api/live-state`로 웹 스튜디오와 iPadOS·iOS·macOS 겸용 SwiftUI **Design Studio** 앱 간 후보 선택, 2D/3D 다이얼, 제외 패턴, 메모, `.design-env`·시안 파일 변경이 즉시 동기화됩니다. 앱은 Keychain 토큰 저장, 3D SceneKit 뷰포트, WKWebView 시안 뷰어, iOS QR 스캐너를 제공합니다.
-- **딥링크 전달 (`--push-app-link`)**: `design-workbench://connect?url=<encoded-remote-url>` 딥링크를 생성하고 RemoteDebug `rd link`로 iPad/iPhone에 전송해 원격 시안을 전용 앱에서 바로 열 수 있습니다.
-- **Swiftail macOS 도우미 패키지 (`Packages/DesignWorkbenchSwiftail`)**: `--transport swiftail` 실행 시 `SWIFTAIL_BRIDGE_BIN` 또는 `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>` 도우미를 실행해 JSONL 이벤트(`needs_login`, `needs_approval`, `waiting_certificate`, `ready`, `error`)를 소비하며 소유자 `whoIs` 검증과 무버퍼 SSE 스트리밍을 갖춘 tailnet 전용 HTTPS 접속을 제공합니다.
+- **딥링크 및 QR 실행기 (`--push-app-link`, `--app-review-url`)**: `design-workbench://connect?url=<encoded-remote-url>` 딥링크를 생성하고 웹 스튜디오 상단 **"Design Studio 앱으로 열기"** 모달에서 스캔 가능한 QR(`/api/review/qr.svg`)과 앱 실행 버튼(`/api/review/connect-info`)을 제공합니다. `--remotedebug` 요약 본문에도 앱 딥링크가 자동 포함(`--app-review-url` 사용 시 `review_url`로 설정)되며, `--push-app-link` 실패/타임아웃 시 review 서버 시작을 중단하지 않고 경고와 `pushedLink.ok=false` 결과만 남깁니다.
+- **Swiftail macOS 도우미 패키지 (`Packages/DesignWorkbenchSwiftail`)**: `--transport swiftail` 실행 시 `SWIFTAIL_BRIDGE_BIN` 또는 `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>` 도우미를 실행해 JSONL 이벤트(`needs_login`, `needs_approval`, `waiting_certificate`, `ready`, `error`)를 소비하며 소유자 `whoIs` 검증과 무버퍼 SSE 스트리밍을 갖춘 tailnet 전용 HTTPS 접속을 제공합니다. `needs_login`(`300s`)이나 `waiting_certificate`(`180s`) 수신 시 대기 제한을 자동 연장하며 `--swiftail-timeout <sec>`으로 조절할 수 있습니다.
 - **RemoteDebug 검토함 연동 (`--remotedebug`)**: 원격 `review_url`, 시안 미디어, 후보 선택 그룹을 RemoteDebug 검토함에 전달하고 로컬 전용 `POST /api/remotedebug-callback`으로 `approve` / `revise` / `hold` 결정을 받아 자동 반영합니다.
 - **호스트 권한 게이트 (`host-gate`)**: 닫힌 타입 액션(`xcode-mcp-approve`, `xcode-mcp-allow-folder`)과 OS 보호 경로 검증을 거쳐 `kc-secret gate list|request --json`을 호출합니다. 대화형 `sudo` 비밀번호 입력 없이 원격 아웃오브밴드 소유자 승인을 요청할 수 있습니다(최신 `kc-secret` 배포 및 `KC_SECRET_HOST_ADMIN_PASSWORD` 1회 금고 등록 필요).
 

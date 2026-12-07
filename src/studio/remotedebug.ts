@@ -23,6 +23,8 @@ export interface SubmitRemoteDebugReviewOptions {
   projectDir: string;
   session: SessionSpec;
   remoteUrl: string;
+  appUrl?: string;
+  useAppReviewUrl?: boolean;
   localPort: number;
   callbackToken: string;
   drafts: MountedDraft[];
@@ -136,6 +138,9 @@ export function buildRemoteDebugReviewPayload(
       .join(" · ")}`,
     "review_url에서 실시간 2D/3D 다이얼 조정, 시안 탭 비교, 수정 요청 및 최종 확정을 바로 진행할 수 있습니다.",
   ];
+  if (opts.appUrl) {
+    summaryLines.push(`Design Studio 앱 열기: ${opts.appUrl}`);
+  }
 
   const seenMediaIds = new Set<string>();
   const mediaIdByDraftId = new Map<string, string>();
@@ -161,12 +166,15 @@ export function buildRemoteDebugReviewPayload(
     };
   });
 
+  const effectiveReviewUrl =
+    opts.useAppReviewUrl && opts.appUrl ? opts.appUrl : opts.remoteUrl;
+
   const payload: Record<string, unknown> = {
     title,
     summary: summaryLines.join("\n"),
     source_bot: "design-workbench",
     item_id: `${opts.session.project.slug}-round-${opts.session.round}`,
-    review_url: opts.remoteUrl,
+    review_url: effectiveReviewUrl,
     option_groups: [
       {
         id: "candidate",
@@ -330,21 +338,31 @@ export interface PushRemoteDebugLinkOptions {
   title: string;
   rdBin?: string;
   rdProject?: string;
+  timeoutMs?: number;
 }
 
 export interface RemoteDebugLinkResult {
-  ok: true;
+  ok: boolean;
   url: string;
   title: string;
   project?: string;
+  error?: string;
 }
 
 export function pushRemoteDebugLink(
   opts: PushRemoteDebugLinkOptions,
 ): RemoteDebugLinkResult {
+  const fail = (error: string, project?: string): RemoteDebugLinkResult => ({
+    ok: false,
+    url: opts.url,
+    title: opts.title,
+    ...(project !== undefined ? { project } : {}),
+    error,
+  });
+
   const rdBin = resolveRemoteDebugCli(opts.rdBin);
   if (!rdBin) {
-    throw new Error(
+    return fail(
       `RemoteDebug CLI not found or not executable (checked ${opts.rdBin ?? process.env.REMOTEDEBUG_CLI ?? DEFAULT_REMOTEDEBUG_CLI})`,
     );
   }
@@ -363,24 +381,29 @@ export function pushRemoteDebugLink(
 
   const run = spawnSync(rdBin, cmdArgs, {
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: opts.timeoutMs ?? 4_000,
   });
   if (run.error) {
-    throw new Error(`Failed to execute RemoteDebug CLI link: ${run.error.message}`);
+    return fail(
+      `Failed to execute RemoteDebug CLI link: ${run.error.message}`,
+      resolvedProject,
+    );
   }
   const rawOut = (run.stdout ?? "").trim();
   const rawErr = (run.stderr ?? "").trim();
   if (!rawOut) {
-    throw new Error(
+    return fail(
       `RemoteDebug link produced no output (exit ${run.status}): ${rawErr}`,
+      resolvedProject,
     );
   }
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(rawOut) as Record<string, unknown>;
   } catch {
-    throw new Error(
+    return fail(
       `Invalid JSON from RemoteDebug link (exit ${run.status}): ${rawOut}`,
+      resolvedProject,
     );
   }
   if (run.status !== 0 || parsed.ok === false) {
@@ -388,7 +411,7 @@ export function pushRemoteDebugLink(
       typeof parsed.error === "string"
         ? parsed.error
         : rawErr || `exit ${run.status}`;
-    throw new Error(`RemoteDebug link push failed: ${errMsg}`);
+    return fail(`RemoteDebug link push failed: ${errMsg}`, resolvedProject);
   }
 
   return {

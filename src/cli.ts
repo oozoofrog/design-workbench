@@ -27,8 +27,8 @@ function printHelp(): void {
 
 Usage:
   design-workbench init [--project <dir>] [--example]
-  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--rd-project <name|path>] [--wait] [--json]
-  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--rd-project <name|path>] [--wait] [--json] [--open]
+  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json]
+  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json] [--open]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -322,9 +322,29 @@ function formatReviewSummary(
     }
   }
   if (handle.pushedLink) {
-    lines.push(`RemoteDebug App Link:  pushed (${handle.pushedLink.title})`);
+    if (handle.pushedLink.ok) {
+      lines.push(`RemoteDebug App Link:  pushed (${handle.pushedLink.title})`);
+    } else {
+      lines.push(
+        `RemoteDebug App Link:  skipped (${handle.pushedLink.error ?? "failed"})`,
+      );
+    }
   }
   return lines.join("\n");
+}
+
+function parseSwiftailTimeoutFlag(args: string[]): number | undefined {
+  const raw = parseFlag(args, "--swiftail-timeout");
+  if (raw === undefined) {
+    return undefined;
+  }
+  const sec = Number.parseInt(raw, 10);
+  if (!Number.isFinite(sec) || sec <= 0) {
+    throw new Error(
+      `Invalid --swiftail-timeout value (expected positive seconds): ${raw}`,
+    );
+  }
+  return sec * 1000;
 }
 
 async function runReviewCommand(
@@ -338,8 +358,10 @@ async function runReviewCommand(
   const drafts = parseMultiFlag(args, "--draft");
   const token = parseFlag(args, "--token");
   const swiftailHostname = parseFlag(args, "--swiftail-hostname");
+  const swiftailTimeoutMs = parseSwiftailTimeoutFlag(args);
   const remotedebug = args.includes("--remotedebug");
   const pushAppLink = args.includes("--push-app-link");
+  const useAppReviewUrl = args.includes("--app-review-url");
   const rdProject = parseFlag(args, "--rd-project");
   const waitMode = args.includes("--wait");
   const asJson = args.includes("--json");
@@ -355,9 +377,14 @@ async function runReviewCommand(
     drafts,
     token,
     swiftailHostname,
+    swiftailTimeoutMs,
     onSwiftailEvent: (ev) => {
       if (ev.event === "needs_login") {
-        console.error(`[swiftail] Login required: ${ev.loginUrl}`);
+        const timeoutLabel =
+          Math.round(Math.max(swiftailTimeoutMs ?? 60_000, 300_000) / 1000);
+        console.error(
+          `[swiftail] Login required (timeout extended to ${timeoutLabel}s): ${ev.loginUrl}`,
+        );
       } else if (ev.event === "needs_approval") {
         console.error(
           `[swiftail] Waiting for machine approval${ev.message ? `: ${ev.message}` : "..."}`,
@@ -368,8 +395,12 @@ async function runReviewCommand(
         );
       }
     },
+    onWarning: (msg) => {
+      console.error(msg);
+    },
     remotedebug,
     pushAppLink,
+    useAppReviewUrl,
     rdProject,
   });
 
@@ -459,6 +490,8 @@ async function run(): Promise<void> {
       args.includes("--transport") ||
       args.includes("--remotedebug") ||
       args.includes("--push-app-link") ||
+      args.includes("--app-review-url") ||
+      args.includes("--swiftail-timeout") ||
       args.includes("--wait") ||
       args.includes("--json") ||
       args.includes("--ttl") ||

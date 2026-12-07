@@ -19,6 +19,7 @@ import {
   resolveDraftAssetRequest,
   resolveMountedDrafts,
 } from "./drafts.js";
+import { renderQrSvg } from "./qr.js";
 import { renderStudioHtml } from "./ui.js";
 
 export type ReviewStatus =
@@ -111,6 +112,7 @@ export interface StudioServerHandle {
   getStatus: () => ReviewStatusSnapshot;
   setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => void;
   setSwiftailMeta: (meta: SwiftailMeta | null) => void;
+  setConnectUrls: (urls: { remoteUrl: string; appUrl: string }) => void;
   markExpired: () => void;
   close: () => Promise<void>;
 }
@@ -737,6 +739,21 @@ export async function startStudioServer(
     // non-fatal
   }
 
+  let connectUrls: { remoteUrl: string; appUrl: string } | null = null;
+  const resolveConnectUrls = (): { remoteUrl: string; appUrl: string } => {
+    if (connectUrls) {
+      return connectUrls;
+    }
+    const base = `http://${host}:${requestedPort || 0}`;
+    const defaultRemote = authToken
+      ? `${base}/?t=${encodeURIComponent(authToken)}`
+      : base;
+    return {
+      remoteUrl: defaultRemote,
+      appUrl: `design-workbench://connect?url=${encodeURIComponent(defaultRemote)}`,
+    };
+  };
+
   const html = renderStudioHtml();
 
   const server = http.createServer(async (req, res) => {
@@ -1067,6 +1084,30 @@ export async function startStudioServer(
         return;
       }
 
+      if (method === "GET" && urlPath === "/api/review/connect-info") {
+        const urls = resolveConnectUrls();
+        sendJson(res, 200, {
+          ok: true,
+          remoteUrl: urls.remoteUrl,
+          appUrl: urls.appUrl,
+          transport: statusSnapshot.transport,
+          expiresAt: statusSnapshot.expiresAt ?? null,
+        });
+        return;
+      }
+
+      if (method === "GET" && urlPath === "/api/review/qr.svg") {
+        const urls = resolveConnectUrls();
+        const svg = renderQrSvg(urls.appUrl, 220);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Content-Length": String(Buffer.byteLength(svg, "utf8")),
+        });
+        res.end(svg);
+        return;
+      }
+
       if (method === "GET" && urlPath === "/api/events") {
         const session = loadSession(absProject);
         const feedback = loadOptionalFeedback(absProject);
@@ -1378,6 +1419,13 @@ export async function startStudioServer(
 
   const addr = server.address() as AddressInfo;
   const url = `http://${host}:${addr.port}`;
+  const defaultRemoteUrl = authToken
+    ? `${url}/?t=${encodeURIComponent(authToken)}`
+    : url;
+  connectUrls = {
+    remoteUrl: defaultRemoteUrl,
+    appUrl: `design-workbench://connect?url=${encodeURIComponent(defaultRemoteUrl)}`,
+  };
   let closed = false;
 
   return {
@@ -1395,6 +1443,9 @@ export async function startStudioServer(
     setSwiftailMeta: (meta: SwiftailMeta | null) => {
       statusSnapshot.swiftail = meta;
       persistStatus();
+    },
+    setConnectUrls: (urls: { remoteUrl: string; appUrl: string }) => {
+      connectUrls = urls;
     },
     markExpired: () => {
       if (statusSnapshot.status === "pending" || statusSnapshot.status === "held") {
