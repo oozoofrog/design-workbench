@@ -1,0 +1,435 @@
+#if os(iOS)
+import DesignWorkbenchSwiftailKit
+import Foundation
+import Observation
+import SwiftUI
+import UIKit
+
+@MainActor
+@Observable
+final class IOSPairedHubClient {
+    enum PairingPhase: Equatable {
+        case idle
+        case confirmingOffer(StudioOfferPreview)
+        case awaitingTailscaleLogin(URL, offer: StudioOfferPreview)
+        case connecting
+        case awaitingApproval(confirmationCode: String, host: String)
+        case paired(StudioPairedHostInfo)
+        case failed(String)
+    }
+
+    enum HubStreamState: Equatable {
+        case unpaired
+        case connecting
+        case connected
+        case reconnecting(attempt: Int)
+        case failed(String)
+    }
+
+    private(set) var pairedHost: StudioPairedHostInfo?
+    private(set) var nodeSnapshot = StudioTailnetSnapshot(state: .stopped)
+    private(set) var pairingPhase: PairingPhase = .idle
+    private(set) var hubStreamState: HubStreamState = .unpaired
+    private(set) var projects: [HubProjectSummary] = []
+
+    var onProjectsUpdated: (([HubProjectSummary], String) -> Void)?
+
+    private let storageRoot: URL
+    private let hostname: String
+    private var clientService: StudioTailnetClientService?
+    private var pendingOffer: StudioOfferPreview?
+    private var pairingTask: Task<Void, Never>?
+    private var hubEventTask: Task<Void, Never>?
+    private var backgroundGraceTask: Task<Void, Never>?
+    private var lifecycleTask: Task<Void, Never>?
+    private var pairingBGTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var started = false
+
+    init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.storageRoot = appSupport.appendingPathComponent("DesignWorkbenchStudio", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: storageRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        self.hostname = Self.loadOrCreateStableHostname(at: storageRoot.appendingPathComponent("ios-hostname.txt"))
+        self.pairedHost = Self.loadPairedHost(from: storageRoot.appendingPathComponent("paired-host.json"))
+        if pairedHost != nil {
+            hubStreamState = .connecting
+        }
+    }
+
+    func startIfPaired() async {
+        guard !started else { return }
+        started = true
+        ensureClientService()
+        guard pairedHost != nil else { return }
+        await clientService?.start(authKey: nil)
+        startHubEventLoop()
+    }
+
+    func receivePairingInput(_ rawLink: String, requireUserConfirmation: Bool) {
+        do {
+            let preview = try StudioTailnetClientService.parseOffer(link: rawLink)
+            pendingOffer = preview
+            if requireUserConfirmation || preview.carriesAuthKey {
+                pairingPhase = .confirmingOffer(preview)
+            } else {
+                confirmPendingOffer()
+            }
+        } catch {
+            pairingPhase = .failed(error.localizedDescription)
+        }
+    }
+
+    func confirmPendingOffer() {
+        guard let offer = pendingOffer ?? activeOfferFromPhase() else { return }
+        pendingOffer = offer
+        pairingTask?.cancel()
+        beginPairingBackgroundProtection()
+
+        pairingTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endPairingBackgroundProtection() }
+            self.ensureClientService()
+            guard let clientService = self.clientService else { return }
+
+            self.pairingPhase = .connecting
+            let deviceName = PairingDeviceNameSanitizer.sanitize(UIDevice.current.name, fallback: "iPad")
+            do {
+                let paired = try await clientService.pair(
+                    offerLink: offer.link,
+                    deviceName: deviceName,
+                    onAwaitingApproval: { [weak self] code in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.pairingPhase = .awaitingApproval(confirmationCode: code, host: offer.host)
+                        }
+                    }
+                )
+                self.pendingOffer = nil
+                self.savePairedHost(paired)
+                self.pairingPhase = .paired(paired)
+                self.startHubEventLoop()
+            } catch let error as StudioClientPairingError {
+                switch error {
+                case .needsTailscaleLogin(let loginURL):
+                    self.pairingPhase = .awaitingTailscaleLogin(loginURL, offer: offer)
+                case .cancelled:
+                    self.pairingPhase = .idle
+                default:
+                    self.pairingPhase = .failed(error.localizedDescription)
+                }
+            } catch {
+                self.pairingPhase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func resumePendingPairingAfterLoginIfNeeded() {
+        guard case .awaitingTailscaleLogin = pairingPhase, nodeSnapshot.state.isRunning, nodeSnapshot.fqdn != nil else {
+            return
+        }
+        confirmPendingOffer()
+    }
+
+    func cancelPairing() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        pendingOffer = nil
+        endPairingBackgroundProtection()
+        pairingPhase = .idle
+    }
+
+    func forgetPairedHost() async {
+        hubEventTask?.cancel()
+        hubEventTask = nil
+        projects = []
+        pairedHost = nil
+        hubStreamState = .unpaired
+        pairingPhase = .idle
+        try? FileManager.default.removeItem(at: storageRoot.appendingPathComponent("paired-host.json"))
+    }
+
+    func logOutTailnet() async {
+        await forgetPairedHost()
+        try? await clientService?.logOutAndReset()
+    }
+
+    func makeTransport(projectId: String? = nil) -> TailnetStudioTransport {
+        TailnetStudioTransport(projectId: projectId) { [weak self] in
+            guard let self else { throw StudioClientPairingError.cancelled }
+            return try await self.dialHubConnection()
+        }
+    }
+
+    func makeDraftLoader() -> DraftSchemeHandler.Loader {
+        let transport = makeTransport(projectId: nil)
+        return { request in
+            try await transport.execute(request, timeout: 15)
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .inactive:
+            // Preserve Split View / Slide Over / Control Center transitions on iPad.
+            return
+        case .background:
+            guard pairedHost != nil else { return }
+            if case .awaitingApproval = pairingPhase { return }
+            if case .connecting = pairingPhase { return }
+            backgroundGraceTask?.cancel()
+            backgroundGraceTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self else { return }
+                await self.teardownForBackground()
+            }
+        case .active:
+            backgroundGraceTask?.cancel()
+            backgroundGraceTask = nil
+            enqueueLifecycle { [weak self] in
+                guard let self else { return }
+                self.ensureClientService()
+                let service = self.clientService
+                if case .awaitingTailscaleLogin = self.pairingPhase {
+                    await service?.start(authKey: nil)
+                    if let ready = try? await service?.waitUntilRunning(timeoutSeconds: 8), ready {
+                        self.resumePendingPairingAfterLoginIfNeeded()
+                    }
+                    return
+                }
+                guard self.pairedHost != nil else { return }
+                await service?.start(authKey: nil)
+                if self.hubEventTask == nil {
+                    self.startHubEventLoop()
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    // MARK: Private Helpers
+
+    private func enqueueLifecycle(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = lifecycleTask
+        lifecycleTask = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func teardownForBackground() async {
+        hubEventTask?.cancel()
+        hubEventTask = nil
+        enqueueLifecycle { [weak self] in
+            await self?.clientService?.stop()
+        }
+    }
+
+    private func ensureClientService() {
+        guard clientService == nil else { return }
+        clientService = StudioTailnetClientService(
+            nodeDirectory: storageRoot.appendingPathComponent("swiftail/node", isDirectory: true),
+            hostname: hostname,
+            onSnapshotChange: { [weak self] snapshot in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.nodeSnapshot = snapshot
+                    self.resumePendingPairingAfterLoginIfNeeded()
+                }
+            }
+        )
+    }
+
+    private func dialHubConnection() async throws -> any ByteStreamConnection {
+        ensureClientService()
+        guard let clientService, let host = pairedHost else {
+            throw StudioClientPairingError.nodeNotRunning("Not paired to a Mac yet.")
+        }
+        if !nodeSnapshot.state.isRunning {
+            await clientService.start(authKey: nil)
+            _ = try await clientService.waitUntilRunning(timeoutSeconds: 20)
+        }
+        return try await clientService.connect(to: host, port: StudioHubConstants.hubTailnetPort)
+    }
+
+    private func startHubEventLoop() {
+        hubEventTask?.cancel()
+        guard pairedHost != nil else {
+            hubStreamState = .unpaired
+            return
+        }
+        hubEventTask = Task { [weak self] in
+            guard let self else { return }
+            var attempt = 0
+            while !Task.isCancelled, self.pairedHost != nil {
+                if attempt == 0 {
+                    self.hubStreamState = .connecting
+                } else {
+                    self.hubStreamState = .reconnecting(attempt: attempt)
+                }
+                do {
+                    let conn = try await self.dialHubConnection()
+                    let targetHost = self.pairedHost?.name ?? "Mac"
+                    guard let url = URL(string: "http://127.0.0.1/v1/hub/events") else { break }
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "GET"
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    let payload = try TailnetHTTPCodec.serializeRequest(req)
+                    try await conn.write(Array(payload))
+
+                    let (head, initial) = try await TailnetHTTPCodec.readResponseHead(from: conn)
+                    guard (200 ..< 300).contains(head.statusCode) else {
+                        await conn.abort()
+                        throw TailnetHTTPError.malformedResponse
+                    }
+
+                    attempt = 0
+                    self.hubStreamState = .connected
+
+                    let liveness = HubWatchdog()
+                    let stream = AsyncThrowingStream<UInt8, Error> { continuation in
+                        let readTask = Task {
+                            await TailnetHTTPCodec.streamDecodedBodyBytes(
+                                head: head,
+                                initial: initial,
+                                from: conn,
+                                continuation: continuation
+                            )
+                        }
+                        let watchTask = Task {
+                            while !Task.isCancelled {
+                                try? await Task.sleep(for: .seconds(5))
+                                if Task.isCancelled { break }
+                                if liveness.age() > .seconds(35) {
+                                    liveness.markTimedOut()
+                                    readTask.cancel()
+                                    break
+                                }
+                            }
+                        }
+                        continuation.onTermination = { _ in
+                            watchTask.cancel()
+                            readTask.cancel()
+                        }
+                    }
+
+                    var lineBuf: [UInt8] = []
+                    var acc = SSELineAccumulator()
+                    for try await byte in stream {
+                        if Task.isCancelled { break }
+                        liveness.touch()
+                        if byte == 0x0A {
+                            let line = String(decoding: lineBuf, as: UTF8.self)
+                            lineBuf.removeAll(keepingCapacity: true)
+                            if let ev = acc.consume(line: line), ev.event == "hub_snapshot",
+                               let envelope = try? JSONDecoder().decode(HubSSESnapshotEnvelope.self, from: Data(ev.data.utf8)) {
+                                self.projects = envelope.projects
+                                self.onProjectsUpdated?(envelope.projects, envelope.hostName.isEmpty ? targetHost : envelope.hostName)
+                            }
+                        } else {
+                            lineBuf.append(byte)
+                        }
+                    }
+                    if liveness.timedOut {
+                        attempt += 1
+                    } else if !Task.isCancelled {
+                        attempt += 1
+                    }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    attempt += 1
+                    if attempt == 1 {
+                        self.hubStreamState = .reconnecting(attempt: 1)
+                    }
+                }
+
+                guard !Task.isCancelled, self.pairedHost != nil else { break }
+                let delay = min(8.0, pow(2.0, Double(min(attempt - 1, 3))))
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func activeOfferFromPhase() -> StudioOfferPreview? {
+        switch pairingPhase {
+        case .confirmingOffer(let offer), .awaitingTailscaleLogin(_, let offer):
+            return offer
+        default:
+            return nil
+        }
+    }
+
+    private func beginPairingBackgroundProtection() {
+        UIApplication.shared.isIdleTimerDisabled = true
+        if pairingBGTaskID == .invalid {
+            pairingBGTaskID = UIApplication.shared.beginBackgroundTask(withName: "DesignStudioPairing") { [weak self] in
+                Task { @MainActor in
+                    self?.endPairingBackgroundProtection()
+                }
+            }
+        }
+    }
+
+    private func endPairingBackgroundProtection() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        if pairingBGTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(pairingBGTaskID)
+            pairingBGTaskID = .invalid
+        }
+    }
+
+    private func savePairedHost(_ host: StudioPairedHostInfo) {
+        pairedHost = host
+        let path = storageRoot.appendingPathComponent("paired-host.json")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(host) {
+            _ = FileManager.default.createFile(
+                atPath: path.path,
+                contents: data,
+                attributes: [.posixPermissions: 0o600]
+            )
+        }
+    }
+
+    private static func loadPairedHost(from url: URL) -> StudioPairedHostInfo? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(StudioPairedHostInfo.self, from: data)
+    }
+
+    private static func loadOrCreateStableHostname(at url: URL) -> String {
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        var buf = [UInt8](repeating: 0, count: 4)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &buf)
+        let suffix = buf.map { String(format: "%02x", $0) }.joined()
+        let name = "design-studio-ios-\(suffix)"
+        _ = FileManager.default.createFile(
+            atPath: url.path,
+            contents: Data(name.utf8),
+            attributes: [.posixPermissions: 0o600]
+        )
+        return name
+    }
+}
+
+private final class HubWatchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastByteAt = ContinuousClock.now
+    private(set) var timedOut = false
+
+    func touch() { lock.withLock { lastByteAt = .now } }
+    func markTimedOut() { lock.withLock { timedOut = true } }
+    func age() -> Duration { lock.withLock { ContinuousClock.now - lastByteAt } }
+}
+#endif

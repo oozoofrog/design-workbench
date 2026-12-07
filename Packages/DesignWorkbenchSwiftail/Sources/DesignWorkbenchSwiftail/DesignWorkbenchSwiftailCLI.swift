@@ -1,3 +1,4 @@
+#if os(macOS)
 import CryptoKit
 import Dispatch
 import Foundation
@@ -701,3 +702,9 @@ struct DesignWorkbenchSwiftailCLI {
         await slot.close()
     }
 }
+#else
+@main
+struct DesignWorkbenchSwiftailCLI {
+    static func main() {}
+}
+#endif

@@ -29,7 +29,7 @@ export type ReviewStatus =
   | "held"
   | "expired";
 
-export type ReviewTransport = "swiftail" | "cloudflared" | "lan" | "local";
+export type ReviewTransport = "hub" | "swiftail" | "cloudflared" | "lan" | "local";
 
 export interface SwiftailMeta {
   url?: string;
@@ -110,6 +110,7 @@ export interface StudioServerHandle {
   authToken?: string;
   drafts: MountedDraft[];
   getStatus: () => ReviewStatusSnapshot;
+  getSessionSnapshot: () => Record<string, unknown>;
   setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => void;
   setSwiftailMeta: (meta: SwiftailMeta | null) => void;
   setTransport: (transport: ReviewTransport) => void;
@@ -595,6 +596,29 @@ export async function startStudioServer(
     } catch {
       // Non-fatal metadata write failure
     }
+  };
+
+  const buildSessionSnapshot = (): Record<string, unknown> => {
+    const session = loadSession(absProject);
+    const feedback = loadOptionalFeedback(absProject);
+    const currentDrafts = resolveMountedDrafts(
+      absProject,
+      session.drafts,
+      options.drafts,
+    );
+    return {
+      session,
+      feedback,
+      drafts: currentDrafts.map((d) => ({
+        id: d.id,
+        label: d.label,
+        url: `/drafts/${encodeURIComponent(d.id)}`,
+        relativePath: d.relativePath,
+        ...(d.candidateId ? { candidateId: d.candidateId } : {}),
+      })),
+      reviewStatus: structuredClone(statusSnapshot),
+      liveState: structuredClone(liveState),
+    };
   };
 
   const recordOutcome = (outcome: ReviewDecisionOutcome) => {
@@ -1215,26 +1239,7 @@ export async function startStudioServer(
 
       // 6. Session read
       if (method === "GET" && urlPath === "/api/session") {
-        const session = loadSession(absProject);
-        const feedback = loadOptionalFeedback(absProject);
-        const currentDrafts = resolveMountedDrafts(
-          absProject,
-          session.drafts,
-          options.drafts,
-        );
-        sendJson(res, 200, {
-          session,
-          feedback,
-          drafts: currentDrafts.map((d) => ({
-            id: d.id,
-            label: d.label,
-            url: `/drafts/${encodeURIComponent(d.id)}`,
-            relativePath: d.relativePath,
-            ...(d.candidateId ? { candidateId: d.candidateId } : {}),
-          })),
-          reviewStatus: statusSnapshot,
-          liveState,
-        });
+        sendJson(res, 200, buildSessionSnapshot());
         return;
       }
 
@@ -1437,6 +1442,7 @@ export async function startStudioServer(
     ...(authToken !== undefined ? { authToken } : {}),
     drafts: mountedDrafts,
     getStatus: () => structuredClone(statusSnapshot),
+    getSessionSnapshot: buildSessionSnapshot,
     setRemoteDebugMeta: (meta: RemoteDebugMeta | null) => {
       statusSnapshot.remotedebug = meta;
       persistStatus();

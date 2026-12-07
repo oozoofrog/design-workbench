@@ -17,6 +17,12 @@ import {
   type ReviewTransportOption,
   startReviewService,
 } from "./studio/review-service.js";
+import {
+  type HubRegistrationHandle,
+  computeHubProjectId,
+  ensureMacHubRunning,
+  registerWithMacHub,
+} from "./studio/hub-client.js";
 import { startStudioServer } from "./studio/server.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,8 +33,8 @@ function printHelp(): void {
 
 Usage:
   design-workbench init [--project <dir>] [--example]
-  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json]
-  design-workbench review [--project <dir>] [--draft <paths...>] [--transport swiftail|cloudflared|lan|local|auto] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json] [--open]
+  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json]
+  design-workbench review [--project <dir>] [--draft <paths...>] [--transport hub|swiftail|cloudflared|lan|local|auto] [--no-hub] [--swiftail-hostname <name>] [--swiftail-timeout <sec>] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--push-app-link] [--app-review-url] [--rd-project <name|path>] [--wait] [--json] [--open]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -264,6 +270,7 @@ function parseTransportFlag(args: string[]): ReviewTransportOption {
   }
   if (
     raw === "auto" ||
+    raw === "hub" ||
     raw === "swiftail" ||
     raw === "cloudflared" ||
     raw === "lan" ||
@@ -272,7 +279,7 @@ function parseTransportFlag(args: string[]): ReviewTransportOption {
     return raw;
   }
   throw new Error(
-    `Invalid --transport "${raw}" (expected swiftail|cloudflared|lan|local|auto)`,
+    `Invalid --transport "${raw}" (expected hub|swiftail|cloudflared|lan|local|auto)`,
   );
 }
 
@@ -311,6 +318,11 @@ function formatReviewSummary(
   }
   if (handle.swiftail?.owner) {
     lines.push(`Swiftail Owner: ${handle.swiftail.owner}`);
+  }
+  if (handle.hub) {
+    lines.push(
+      `Mac Studio Hub: ${handle.hub.hostName} (${handle.hub.projectId}, peers: ${handle.hub.pairedPeerCount})`,
+    );
   }
   if (handle.remotedebug) {
     lines.push(
@@ -363,6 +375,7 @@ async function runReviewCommand(
   const pushAppLink = args.includes("--push-app-link");
   const useAppReviewUrl = args.includes("--app-review-url");
   const rdProject = parseFlag(args, "--rd-project");
+  const noHub = args.includes("--no-hub");
   const waitMode = args.includes("--wait");
   const asJson = args.includes("--json");
   const shouldOpen = shouldOpenDefault
@@ -376,6 +389,7 @@ async function runReviewCommand(
     transport,
     drafts,
     token,
+    noHub,
     swiftailHostname,
     swiftailTimeoutMs,
     onSwiftailEvent: (ev) => {
@@ -504,6 +518,7 @@ async function run(): Promise<void> {
 
     const port = parsePortFlag(args);
     const noOpen = args.includes("--no-open");
+    const noHub = args.includes("--no-hub") || process.env.DESIGN_WORKBENCH_NO_HUB === "1";
     const drafts = parseMultiFlag(args, "--draft");
 
     const handle = await startStudioServer({
@@ -512,8 +527,52 @@ async function run(): Promise<void> {
       host: "127.0.0.1",
       drafts,
     });
+
+    let hubReg: HubRegistrationHandle | null = null;
+    if (!noHub) {
+      try {
+        const hubConn = await ensureMacHubRunning();
+        if (hubConn) {
+          const snap = handle.getSessionSnapshot() as {
+            session?: SessionSpec;
+          };
+          const sessionSpec = snap.session;
+          if (sessionSpec) {
+            hubReg = await registerWithMacHub(
+              hubConn,
+              {
+                projectId: computeHubProjectId(projectDir),
+                projectName: sessionSpec.project.name,
+                projectSlug: sessionSpec.project.slug,
+                projectDir: path.resolve(projectDir),
+                port: handle.port,
+                authToken: handle.authToken ?? "",
+                transport: "local",
+                status: handle.getStatus().status,
+                round: sessionSpec.round,
+                draftCount: handle.drafts.length,
+              },
+              () => {
+                const st = handle.getStatus();
+                return {
+                  status: st.status,
+                  round: st.round,
+                  draftCount: handle.drafts.length,
+                };
+              },
+            );
+          }
+        }
+      } catch {
+        // Non-fatal Hub registration in local studio mode
+      }
+    }
+
     console.log(`Design Workbench Studio listening at ${handle.url}`);
     console.log(`Project: ${projectDir}`);
+    if (hubReg) {
+      console.log(`Mac Studio Hub: ${hubReg.hostName} (${hubReg.projectId})`);
+    }
     if (handle.drafts.length > 0) {
       console.log(
         `Mounted Drafts: ${handle.drafts.map((d) => `${d.label} (${d.relativePath})`).join(", ")}`,
@@ -524,6 +583,16 @@ async function run(): Promise<void> {
     }
 
     const shutdown = async () => {
+      if (hubReg) {
+        let finalSnap: Record<string, unknown> | null = null;
+        try {
+          finalSnap = handle.getSessionSnapshot();
+        } catch {
+          // ignore
+        }
+        await hubReg.unregister(handle.getStatus().status, finalSnap);
+        hubReg = null;
+      }
       await handle.close();
       process.exit(0);
     };

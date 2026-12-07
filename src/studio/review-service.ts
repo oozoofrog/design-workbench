@@ -6,6 +6,14 @@ import path from "node:path";
 import { validateSessionSpec } from "../schema.js";
 import type { MountedDraft } from "./drafts.js";
 import {
+  type HubRegistrationHandle,
+  type MacHubConnection,
+  computeHubProjectId,
+  ensureMacHubRunning,
+  probeMacHub,
+  registerWithMacHub,
+} from "./hub-client.js";
+import {
   type RemoteDebugLinkResult,
   type RemoteDebugReviewSubmission,
   pushRemoteDebugLink,
@@ -28,6 +36,13 @@ export type SwiftailBridgeEvent =
   | { event: "ready"; url: string; owner?: string }
   | { event: "error"; message: string };
 
+export interface HubMeta {
+  projectId: string;
+  hostName: string;
+  pairedPeerCount: number;
+  nodeState: string;
+}
+
 export interface StartReviewServiceOptions {
   projectDir: string;
   drafts?: string[];
@@ -35,6 +50,9 @@ export interface StartReviewServiceOptions {
   port?: number;
   ttlMinutes?: number;
   token?: string;
+  noHub?: boolean;
+  hubStateDir?: string;
+  autoLaunchHub?: boolean;
   remotedebug?: boolean;
   pushAppLink?: boolean;
   useAppReviewUrl?: boolean;
@@ -65,6 +83,7 @@ export interface ReviewServiceHandle {
   remotedebug: RemoteDebugReviewSubmission | null;
   pushedLink: RemoteDebugLinkResult | null;
   swiftail: SwiftailMeta | null;
+  hub: HubMeta | null;
   getStatus: () => ReviewStatusSnapshot;
   waitForDecision: () => Promise<ReviewDecisionOutcome>;
   close: () => Promise<void>;
@@ -525,19 +544,49 @@ export async function startReviewService(
   const cloudflaredBin = resolveCloudflaredBinary(options.cloudflaredBin);
   const lanIp = detectLanIpv4();
 
+  const projectId = computeHubProjectId(absProject);
+  const hubDisabled =
+    options.noHub === true ||
+    process.env.DESIGN_WORKBENCH_NO_HUB === "1" ||
+    (Boolean(process.env.NODE_TEST_CONTEXT) &&
+      !options.hubStateDir &&
+      !process.env.DESIGN_WORKBENCH_HUB_DIR);
+
+  const hubConn: MacHubConnection | null = hubDisabled
+    ? null
+    : requestedTransport === "hub" || requestedTransport === "auto"
+      ? await ensureMacHubRunning({
+          stateDir: options.hubStateDir,
+          autoLaunch: options.autoLaunchHub,
+        })
+      : await probeMacHub({ stateDir: options.hubStateDir });
+
+  const hubReadyForRemote = Boolean(
+    hubConn &&
+      hubConn.status.nodeState === "running" &&
+      hubConn.status.pairedPeerCount > 0,
+  );
+
   let transport: ReviewTransport;
   if (requestedTransport === "auto") {
-    transport = swiftailBin
-      ? "swiftail"
-      : cloudflaredBin
-        ? "cloudflared"
-        : lanIp
-          ? "lan"
-          : "local";
+    transport = hubReadyForRemote
+      ? "hub"
+      : swiftailBin
+        ? "swiftail"
+        : cloudflaredBin
+          ? "cloudflared"
+          : lanIp
+            ? "lan"
+            : "local";
   } else {
     transport = requestedTransport;
   }
 
+  if (transport === "hub" && !hubConn) {
+    throw new Error(
+      "Transport 'hub' requested, but Design Studio Mac Hub is not running (checked ~/Library/Application Support/design-workbench/hub.json). Launch Design Studio.app or use --transport auto.",
+    );
+  }
   if (transport === "swiftail" && !swiftailBin) {
     throw new Error(
       "Transport 'swiftail' requested, but design-workbench-swiftail companion binary was not found (checked SWIFTAIL_BRIDGE_BIN, ~/.local/bin/design-workbench-swiftail, /usr/local/bin/design-workbench-swiftail). Install the Swiftail companion helper, or use --transport local --remotedebug (delivers via RemoteDebug's Swiftail node) / --transport cloudflared.",
@@ -595,6 +644,7 @@ export async function startReviewService(
   });
 
   let tunnelChild: ChildProcess | null = null;
+  let hubRegistration: HubRegistrationHandle | null = null;
   let ttlTimer: NodeJS.Timeout | null = null;
   let closed = false;
 
@@ -606,6 +656,19 @@ export async function startReviewService(
     if (ttlTimer) {
       clearTimeout(ttlTimer);
       ttlTimer = null;
+    }
+    if (hubRegistration) {
+      let finalSnapshot: Record<string, unknown> | null = null;
+      try {
+        finalSnapshot = serverHandle.getSessionSnapshot();
+      } catch {
+        // Non-fatal during teardown
+      }
+      await hubRegistration.unregister(
+        serverHandle.getStatus().status,
+        finalSnapshot,
+      );
+      hubRegistration = null;
     }
     await stopChildProcess(tunnelChild);
     tunnelChild = null;
@@ -698,13 +761,55 @@ export async function startReviewService(
     }
 
     const remoteUrl = `${remoteBaseUrl}/?t=${encodeURIComponent(authToken)}`;
-    const appUrl = `design-workbench://connect?url=${encodeURIComponent(remoteUrl)}`;
+    const appUrl =
+      transport === "hub"
+        ? `design-workbench://session?project=${encodeURIComponent(projectId)}`
+        : `design-workbench://connect?url=${encodeURIComponent(remoteUrl)}`;
     serverHandle.setConnectUrls({ remoteUrl, appUrl });
 
-    const sessionForIntegration =
-      options.remotedebug || options.pushAppLink
+    const validatedSession =
+      hubConn || options.remotedebug || options.pushAppLink
         ? loadValidatedSession(absProject)
         : null;
+
+    let hubMeta: HubMeta | null = null;
+    if (hubConn && validatedSession) {
+      const reg = await registerWithMacHub(
+        hubConn,
+        {
+          projectId,
+          projectName: validatedSession.project.name,
+          projectSlug: validatedSession.project.slug,
+          projectDir: absProject,
+          port: serverHandle.port,
+          authToken,
+          transport,
+          status: serverHandle.getStatus().status,
+          round: validatedSession.round,
+          draftCount: serverHandle.drafts.length,
+          expiresAt,
+        },
+        () => {
+          const snap = serverHandle.getStatus();
+          return {
+            status: snap.status,
+            round: snap.round,
+            draftCount: serverHandle.drafts.length,
+          };
+        },
+      );
+      if (reg) {
+        hubRegistration = reg;
+        hubMeta = {
+          projectId: reg.projectId,
+          hostName: reg.hostName,
+          pairedPeerCount: reg.pairedPeerCount,
+          nodeState: reg.nodeState,
+        };
+      }
+    }
+
+    const sessionForIntegration = validatedSession;
 
     let remotedebug: RemoteDebugReviewSubmission | null = null;
     if (options.remotedebug && sessionForIntegration) {
@@ -773,6 +878,7 @@ export async function startReviewService(
         ...(d.candidateId ? { candidateId: d.candidateId } : {}),
       })),
       ...(swiftailMeta ? { swiftail: swiftailMeta } : {}),
+      ...(hubMeta ? { hub: hubMeta } : {}),
       ...(pushedLink ? { pushedLink } : {}),
       ...(remotedebug
         ? {
@@ -807,6 +913,7 @@ export async function startReviewService(
       remotedebug,
       pushedLink,
       swiftail: swiftailMeta,
+      hub: hubMeta,
       getStatus: serverHandle.getStatus,
       waitForDecision: () => decisionPromise,
       close: closeAll,

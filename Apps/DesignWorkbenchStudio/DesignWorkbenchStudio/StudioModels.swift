@@ -278,6 +278,7 @@ enum ReviewStatus: String, Codable, Sendable, Hashable {
 }
 
 enum ReviewTransport: String, Codable, Sendable, Hashable {
+    case hub
     case swiftail
     case cloudflared
     case lan
@@ -285,6 +286,7 @@ enum ReviewTransport: String, Codable, Sendable, Hashable {
 
     var badgeTitle: String {
         switch self {
+        case .hub: "Paired Mac"
         case .swiftail: "Swiftail"
         case .cloudflared: "Cloudflare"
         case .lan: "LAN"
@@ -484,5 +486,41 @@ struct StudioConnectionTarget: Sendable, Equatable, Hashable {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
         return StudioConnectionTarget(baseURL: baseURL, token: resolvedToken)
+    }
+}
+
+enum StudioIncomingRoute: Equatable, Sendable {
+    case pairingOffer(String)
+    case hubProject(String)
+    case directServer(StudioConnectionTarget)
+    case invalid(String)
+
+    static func classify(_ rawInput: String) -> StudioIncomingRoute {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .invalid(rawInput) }
+
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("design-workbench://pair"), trimmed.contains("#") {
+            return .pairingOffer(trimmed)
+        }
+
+        if let components = URLComponents(string: trimmed),
+           components.scheme?.lowercased() == "design-workbench",
+           components.host?.lowercased() == "session" {
+            if let projectId = components.queryItems?.first(where: { $0.name == "project" || $0.name == "id" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !projectId.isEmpty {
+                return .hubProject(projectId)
+            }
+            let pathID = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !pathID.isEmpty {
+                return .hubProject(pathID)
+            }
+        }
+
+        if let target = StudioConnectionTarget.parse(trimmed) {
+            return .directServer(target)
+        }
+        return .invalid(rawInput)
     }
 }

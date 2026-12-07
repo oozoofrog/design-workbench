@@ -1,10 +1,176 @@
 import SwiftUI
 import WebKit
 
+/// Custom scheme handler isolating prototype HTML inside `dw-draft://<projectId>/drafts/...`
+/// so untrusted draft JS can only issue `GET`/`HEAD` requests under `/drafts/` and cannot hit `/api/*` or `/v1/hub/*`.
+final class DraftSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Sendable {
+    typealias Loader = @Sendable (URLRequest) async throws -> (HTTPURLResponse, Data)
+
+    private let lock = NSLock()
+    private var loader: Loader?
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var stoppedTaskIDs: Set<ObjectIdentifier> = []
+
+    func setLoader(_ loader: Loader?) {
+        lock.withLock {
+            self.loader = loader
+        }
+    }
+
+    static func evaluateDraftPolicy(for url: URL, method: String?) -> (allowed: Bool, projectId: String?, upstreamTarget: String?) {
+        let normalizedMethod = (method ?? "GET").uppercased()
+        guard normalizedMethod == "GET" || normalizedMethod == "HEAD" else {
+            return (false, nil, nil)
+        }
+        guard url.scheme?.lowercased() == StudioHubConstants.draftScheme,
+              let projectId = url.host,
+              !projectId.isEmpty else {
+            return (false, nil, nil)
+        }
+        let path = url.path.isEmpty ? "/" : url.path
+        guard path == "/drafts" || path.hasPrefix("/drafts/") else {
+            return (false, nil, nil)
+        }
+        let target = if let query = url.query, !query.isEmpty {
+            "\(path)?\(query)"
+        } else {
+            path
+        }
+        return (true, projectId, target)
+    }
+
+    static func directoryRedirectHTML(location: String) -> Data? {
+        guard location.hasPrefix("/drafts/"),
+              let jsonLiteralData = try? JSONEncoder().encode(location),
+              let jsonLiteral = String(data: jsonLiteralData, encoding: .utf8) else {
+            return nil
+        }
+        let html = """
+        <!doctype html>
+        <meta charset="utf-8">
+        <script>location.replace(\(jsonLiteral));</script>
+        """
+        return Data(html.utf8)
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+
+        let policy = Self.evaluateDraftPolicy(for: url, method: urlSchemeTask.request.httpMethod)
+        guard policy.allowed,
+              let projectId = policy.projectId,
+              let upstreamTarget = policy.upstreamTarget else {
+            let forbidden = HTTPURLResponse(
+                url: url,
+                statusCode: 403,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"]
+            )!
+            urlSchemeTask.didReceive(forbidden)
+            urlSchemeTask.didReceive(Data("Draft scheme only permits GET/HEAD under /drafts/.".utf8))
+            urlSchemeTask.didFinish()
+            return
+        }
+
+        let currentLoader = lock.withLock { self.loader }
+        guard let currentLoader else {
+            urlSchemeTask.didFailWithError(URLError(.cannotConnectToHost))
+            return
+        }
+
+        guard let upstreamURL = URL(string: "http://127.0.0.1\(upstreamTarget)") else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        var forwarded = URLRequest(url: upstreamURL)
+        forwarded.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"
+        forwarded.setValue(projectId, forHTTPHeaderField: StudioHubConstants.projectHeader)
+        if let accept = urlSchemeTask.request.value(forHTTPHeaderField: "Accept") {
+            forwarded.setValue(accept, forHTTPHeaderField: "Accept")
+        }
+
+        let work = Task {
+            do {
+                let (upstreamResponse, data) = try await currentLoader(forwarded)
+                guard !self.consumeIfStopped(taskID) else { return }
+
+                let status = upstreamResponse.statusCode
+                if [301, 302, 307, 308].contains(status),
+                   let rawLocation = upstreamResponse.value(forHTTPHeaderField: "Location"),
+                   let redirectBody = Self.directoryRedirectHTML(location: rawLocation) {
+                    let ok = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "text/html; charset=utf-8",
+                            "Cache-Control": "no-store",
+                            "Content-Length": "\(redirectBody.count)",
+                        ]
+                    )!
+                    urlSchemeTask.didReceive(ok)
+                    urlSchemeTask.didReceive(redirectBody)
+                    urlSchemeTask.didFinish()
+                    return
+                }
+
+                var headers: [String: String] = [:]
+                for (key, value) in upstreamResponse.allHeaderFields {
+                    guard let k = key as? String, let v = value as? String else { continue }
+                    let lower = k.lowercased()
+                    if lower == "transfer-encoding" || lower == "connection" || lower == "set-cookie" {
+                        continue
+                    }
+                    headers[k] = v
+                }
+                let finalResponse = HTTPURLResponse(
+                    url: url,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: headers
+                ) ?? HTTPURLResponse(url: url, mimeType: nil, expectedContentLength: data.count, textEncodingName: nil)
+                urlSchemeTask.didReceive(finalResponse)
+                if !data.isEmpty {
+                    urlSchemeTask.didReceive(data)
+                }
+                urlSchemeTask.didFinish()
+            } catch {
+                guard !self.consumeIfStopped(taskID) else { return }
+                urlSchemeTask.didFailWithError(error)
+            }
+        }
+
+        lock.withLock {
+            activeTasks[taskID] = work
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
+        let work = lock.withLock { () -> Task<Void, Never>? in
+            stoppedTaskIDs.insert(taskID)
+            return activeTasks.removeValue(forKey: taskID)
+        }
+        work?.cancel()
+    }
+
+    private func consumeIfStopped(_ taskID: ObjectIdentifier) -> Bool {
+        lock.withLock {
+            activeTasks.removeValue(forKey: taskID)
+            return stoppedTaskIDs.remove(taskID) != nil
+        }
+    }
+}
+
 struct DraftWebView: View {
     let draftURL: URL
     let token: String?
     let reloadNonce: Int
+    var schemeLoader: DraftSchemeHandler.Loader? = nil
 
     @State private var isLoading: Bool = true
     @State private var pageTitle: String = ""
@@ -16,6 +182,7 @@ struct DraftWebView: View {
                 url: draftURL,
                 token: token,
                 reloadNonce: reloadNonce,
+                schemeLoader: schemeLoader,
                 isLoading: $isLoading,
                 pageTitle: $pageTitle,
                 loadError: $loadError
@@ -46,6 +213,7 @@ struct DraftWebView: View {
 
 @MainActor
 private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
+    let schemeHandler = DraftSchemeHandler()
     var lastLoadedURL: URL?
     var lastLoadedToken: String?
     var lastReloadNonce: Int = -1
@@ -63,7 +231,15 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
         self.loadErrorBinding = loadError
     }
 
-    func loadIfNeeded(in webView: WKWebView, url: URL, token: String?, reloadNonce: Int) {
+    func loadIfNeeded(
+        in webView: WKWebView,
+        url: URL,
+        token: String?,
+        reloadNonce: Int,
+        schemeLoader: DraftSchemeHandler.Loader?
+    ) {
+        schemeHandler.setLoader(schemeLoader)
+
         let shouldReload =
             lastLoadedURL != url ||
             lastLoadedToken != token ||
@@ -77,19 +253,21 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
         isLoadingBinding.wrappedValue = true
 
         Task { @MainActor in
-            if let token, !token.isEmpty, let host = url.host,
+            if url.scheme?.lowercased() != StudioHubConstants.draftScheme,
+               let token, !token.isEmpty, let host = url.host,
                let cookie = HTTPCookie(properties: [
                    .domain: host,
                    .path: "/",
                    .name: "dw_review_token",
                    .value: token,
-                   .secure: (url.scheme?.lowercased() == "https")
+                   .secure: (url.scheme?.lowercased() == "https"),
                ]) {
                 await webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
             }
 
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-            if let token, !token.isEmpty {
+            if url.scheme?.lowercased() != StudioHubConstants.draftScheme,
+               let token, !token.isEmpty {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 request.setValue(token, forHTTPHeaderField: "X-Review-Token")
             }
@@ -131,6 +309,7 @@ private struct DraftWebRepresentable: NSViewRepresentable {
     let url: URL
     let token: String?
     let reloadNonce: Int
+    let schemeLoader: DraftSchemeHandler.Loader?
     @Binding var isLoading: Bool
     @Binding var pageTitle: String
     @Binding var loadError: String?
@@ -142,14 +321,27 @@ private struct DraftWebRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: StudioHubConstants.draftScheme)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        context.coordinator.loadIfNeeded(in: webView, url: url, token: token, reloadNonce: reloadNonce)
+        context.coordinator.loadIfNeeded(
+            in: webView,
+            url: url,
+            token: token,
+            reloadNonce: reloadNonce,
+            schemeLoader: schemeLoader
+        )
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(in: webView, url: url, token: token, reloadNonce: reloadNonce)
+        context.coordinator.loadIfNeeded(
+            in: webView,
+            url: url,
+            token: token,
+            reloadNonce: reloadNonce,
+            schemeLoader: schemeLoader
+        )
     }
 }
 #else
@@ -157,6 +349,7 @@ private struct DraftWebRepresentable: UIViewRepresentable {
     let url: URL
     let token: String?
     let reloadNonce: Int
+    let schemeLoader: DraftSchemeHandler.Loader?
     @Binding var isLoading: Bool
     @Binding var pageTitle: String
     @Binding var loadError: String?
@@ -168,14 +361,27 @@ private struct DraftWebRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: StudioHubConstants.draftScheme)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        context.coordinator.loadIfNeeded(in: webView, url: url, token: token, reloadNonce: reloadNonce)
+        context.coordinator.loadIfNeeded(
+            in: webView,
+            url: url,
+            token: token,
+            reloadNonce: reloadNonce,
+            schemeLoader: schemeLoader
+        )
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(in: webView, url: url, token: token, reloadNonce: reloadNonce)
+        context.coordinator.loadIfNeeded(
+            in: webView,
+            url: url,
+            token: token,
+            reloadNonce: reloadNonce,
+            schemeLoader: schemeLoader
+        )
     }
 }
 #endif

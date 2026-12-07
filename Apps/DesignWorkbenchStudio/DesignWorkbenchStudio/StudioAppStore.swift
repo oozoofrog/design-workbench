@@ -1,3 +1,4 @@
+import DesignWorkbenchSwiftailKit
 import Foundation
 import Observation
 import SwiftUI
@@ -90,7 +91,8 @@ final class StudioAppStore {
 
     let clientId: String = "studio-app-\(UUID().uuidString.prefix(8))"
 
-    private let client: StudioServerClient
+    private let defaultClient: StudioServerClient
+    private var client: StudioServerClient
     private let tokenStore: any TokenStoring
     private let userDefaults: UserDefaults
 
@@ -98,6 +100,24 @@ final class StudioAppStore {
     var isSamplePreview: Bool = false
     var activeTarget: StudioConnectionTarget?
     var recentProfiles: [ConnectionProfile] = []
+
+    var hubHostName: String = ""
+    var hubModeEnabled: Bool = false
+    var hubProjects: [HubProjectSummary] = []
+    var focusedProjectId: String?
+    var unseenLiveAnnouncement: HubProjectSummary?
+    var showPairingSheet: Bool = false
+    var activeDraftSchemeLoader: DraftSchemeHandler.Loader?
+    private var lastFocusedActivity: HubProjectActivityState?
+    private var dismissedAnnouncementIds: Set<String> = []
+    private var pendingFocusedProjectId: String?
+
+    #if os(macOS)
+    var macHub: MacStudioHub?
+    #endif
+    #if os(iOS)
+    var iosHubClient: IOSPairedHubClient?
+    #endif
 
     var session: SessionSpec?
     var feedback: FeedbackSpec?
@@ -180,6 +200,7 @@ final class StudioAppStore {
         tokenStore: any TokenStoring = KeychainTokenStore(),
         userDefaults: UserDefaults = .standard
     ) {
+        self.defaultClient = client
         self.client = client
         self.tokenStore = tokenStore
         self.userDefaults = userDefaults
@@ -230,26 +251,282 @@ final class StudioAppStore {
     }
 
     func draftURL(for draft: MountedDraftInfo) -> URL? {
+        if let focusedProjectId, activeDraftSchemeLoader != nil {
+            let path = draft.url.hasPrefix("/") ? draft.url : "/\(draft.url)"
+            return URL(string: "\(StudioHubConstants.draftScheme)://\(focusedProjectId)\(path)")
+        }
         guard let activeTarget else { return nil }
         return URL(string: draft.url, relativeTo: activeTarget.baseURL)?.absoluteURL
     }
 
-    func handleIncomingURL(_ url: URL) {
-        guard let parsed = StudioConnectionTarget.parse(url.absoluteString) else {
-            lastIncomingURLString = url.absoluteString
-            pendingConnectionInput = url.absoluteString
-            showConnectionSheet = true
+    func bootstrapHubIntegration() async {
+        #if os(macOS)
+        if macHub == nil {
+            let hub = MacStudioHub()
+            hub.onProjectsChanged = { [weak self] projects in
+                self?.processHubProjectsSnapshot(projects, hostName: Host.current().localizedName ?? "Mac")
+            }
+            macHub = hub
+            hubHostName = Host.current().localizedName ?? "Mac"
+            hubModeEnabled = true
+            await hub.start()
+        }
+        #elseif os(iOS)
+        if iosHubClient == nil {
+            let client = IOSPairedHubClient()
+            client.onProjectsUpdated = { [weak self] projects, hostName in
+                self?.processHubProjectsSnapshot(projects, hostName: hostName)
+            }
+            iosHubClient = client
+            hubModeEnabled = client.pairedHost != nil
+            hubHostName = client.pairedHost?.name ?? ""
+            await client.startIfPaired()
+        }
+        #endif
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        #if os(iOS)
+        iosHubClient?.handleScenePhase(phase)
+        #endif
+    }
+
+    func shutdownHubIntegration() async {
+        #if os(macOS)
+        await macHub?.stop()
+        #endif
+    }
+
+    @discardableResult
+    func applyHubProjectsUpdate(_ projects: [HubProjectSummary], hostName: String = "") -> HubProjectSummary? {
+        hubProjects = projects
+        if !hostName.isEmpty {
+            hubHostName = hostName
+        }
+
+        if let pendingId = pendingFocusedProjectId,
+           let pendingMatch = projects.first(where: { $0.projectId == pendingId }) {
+            pendingFocusedProjectId = nil
+            focusedProjectId = pendingMatch.projectId
+            lastFocusedActivity = pendingMatch.activity
+            unseenLiveAnnouncement = nil
+            return pendingMatch
+        }
+
+        if let ann = unseenLiveAnnouncement,
+           !projects.contains(where: { $0.projectId == ann.projectId && $0.activity == .live }) {
+            unseenLiveAnnouncement = nil
+        }
+
+        guard !isSamplePreview else {
+            return nil
+        }
+
+        if let focusedProjectId, let current = projects.first(where: { $0.projectId == focusedProjectId }) {
+            let prevActivity = lastFocusedActivity
+            lastFocusedActivity = current.activity
+
+            // Hot-upgrade in place when the focused project returns from Round 1 feedback to Round 2 live.
+            if prevActivity == .idle && current.activity == .live {
+                if unseenLiveAnnouncement?.projectId == current.projectId {
+                    unseenLiveAnnouncement = nil
+                }
+                return current
+            }
+
+            // Show non-blocking waiting banner if focused project exited right after Round 2 feedback.
+            if prevActivity == .live && current.activity == .idle {
+                if current.status == .feedbackReceived {
+                    statusBanner = "Round 2 초안 준비 대기 중..."
+                    actionError = nil
+                }
+                if let otherLive = projects.first(where: {
+                    $0.projectId != current.projectId &&
+                    $0.activity == .live &&
+                    !dismissedAnnouncementIds.contains($0.projectId)
+                }) {
+                    if current.status == .finalized || current.status == .expired {
+                        self.focusedProjectId = otherLive.projectId
+                        self.lastFocusedActivity = otherLive.activity
+                        self.unseenLiveAnnouncement = nil
+                        return otherLive
+                    }
+                    unseenLiveAnnouncement = otherLive
+                }
+                return nil
+            }
+
+            if current.activity == .live {
+                if let otherLive = projects.first(where: {
+                    $0.projectId != current.projectId &&
+                    $0.activity == .live &&
+                    !dismissedAnnouncementIds.contains($0.projectId)
+                }) {
+                    unseenLiveAnnouncement = otherLive
+                }
+                return nil
+            }
+
+            if (current.status == .finalized || current.status == .expired),
+               let otherLive = projects.first(where: { $0.activity == .live }) {
+                self.focusedProjectId = otherLive.projectId
+                self.lastFocusedActivity = otherLive.activity
+                self.unseenLiveAnnouncement = nil
+                return otherLive
+            }
+
+            return nil
+        }
+
+        if let preferred = projects.first(where: { $0.activity == .live })
+            ?? (session == nil ? projects.first : nil) {
+            focusedProjectId = preferred.projectId
+            lastFocusedActivity = preferred.activity
+            unseenLiveAnnouncement = nil
+            return preferred
+        }
+
+        return nil
+    }
+
+    func dismissUnseenAnnouncement() {
+        if let ann = unseenLiveAnnouncement {
+            dismissedAnnouncementIds.insert(ann.projectId)
+            unseenLiveAnnouncement = nil
+        }
+    }
+
+    func switchToHubProject(_ project: HubProjectSummary) {
+        dismissedAnnouncementIds.remove(project.projectId)
+        focusedProjectId = project.projectId
+        lastFocusedActivity = project.activity
+        unseenLiveAnnouncement = nil
+        Task {
+            await connectToHubProject(project)
+        }
+    }
+
+    private func processHubProjectsSnapshot(_ projects: [HubProjectSummary], hostName: String) {
+        #if os(iOS)
+        hubModeEnabled = (iosHubClient?.pairedHost != nil)
+        #elseif os(macOS)
+        hubModeEnabled = (macHub != nil)
+        #endif
+        if let targetProject = applyHubProjectsUpdate(projects, hostName: hostName) {
+            Task {
+                await connectToHubProject(targetProject)
+            }
+        }
+    }
+
+    private func connectToHubProject(_ project: HubProjectSummary) async {
+        stopBackgroundTasks()
+        showConnectionSheet = false
+        isSamplePreview = false
+        focusedProjectId = project.projectId
+        lastFocusedActivity = project.activity
+        unseenLiveAnnouncement = nil
+        actionError = nil
+        statusBanner = nil
+
+        #if os(macOS)
+        self.client = defaultClient
+        self.activeDraftSchemeLoader = nil
+        if project.activity == .live, let target = await macHub?.directConnectionTarget(for: project.projectId) {
+            connect(target: target, preserveHubFocus: true)
             return
         }
-        lastIncomingURLString = parsed.baseURL.absoluteString
-        if let token = parsed.token, !token.isEmpty {
-            connect(target: parsed)
-        } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
-            connect(target: StudioConnectionTarget(baseURL: parsed.baseURL, token: saved))
-        } else if parsed.isLoopbackHost {
-            connect(target: parsed)
-        } else {
-            pendingConnectionInput = parsed.baseURL.absoluteString
+        if let cached = await macHub?.cachedSnapshot(for: project.projectId) {
+            activeTarget = nil
+            applySessionSnapshot(cached, initialLoad: session == nil)
+            connectionPhase = .connected
+            statusBanner = project.status == .feedbackReceived
+                ? "Round 2 초안 준비 대기 중..."
+                : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
+            return
+        }
+        connectionPhase = .disconnected
+        #elseif os(iOS)
+        guard let iosHubClient else { return }
+        self.client = StudioServerClient(transport: iosHubClient.makeTransport(projectId: project.projectId))
+        self.activeDraftSchemeLoader = iosHubClient.makeDraftLoader()
+        let syntheticTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1")!, token: nil)
+        activeTarget = syntheticTarget
+        lastServerRevision = -1
+
+        if project.activity == .idle {
+            connectionPhase = .connecting
+            connectTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let response = try await self.client.fetchSession(target: syntheticTarget)
+                    guard !Task.isCancelled else { return }
+                    self.applySessionSnapshot(response, initialLoad: self.session == nil)
+                    self.connectionPhase = .connected
+                    self.statusBanner = project.status == .feedbackReceived
+                        ? "Round 2 초안 준비 대기 중..."
+                        : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.connectionPhase = .failed(error.localizedDescription)
+                    self.actionError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        connect(target: syntheticTarget, preserveHubFocus: true, recordProfileEntry: false)
+        #endif
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        handleIncomingInput(url.absoluteString)
+    }
+
+    func handleIncomingInput(_ rawInput: String) {
+        switch StudioIncomingRoute.classify(rawInput) {
+        case .pairingOffer(let offerLink):
+            lastIncomingURLString = ""
+            #if os(iOS)
+            iosHubClient?.receivePairingInput(offerLink, requireUserConfirmation: true)
+            showPairingSheet = true
+            #elseif os(macOS)
+            _ = offerLink
+            showPairingSheet = true
+            actionError = "iPhone 또는 iPad에서 '기기 페어링' QR을 스캔해 연결해 주세요."
+            #endif
+
+        case .hubProject(let projectId):
+            if let existing = hubProjects.first(where: { $0.projectId == projectId }) {
+                switchToHubProject(existing)
+            } else {
+                pendingFocusedProjectId = projectId
+                #if os(iOS)
+                if iosHubClient?.pairedHost == nil {
+                    showPairingSheet = true
+                    actionError = "먼저 Mac과 1회 페어링을 완료해 주세요."
+                }
+                #endif
+            }
+
+        case .directServer(let parsed):
+            lastIncomingURLString = parsed.baseURL.absoluteString
+            if let token = parsed.token, !token.isEmpty {
+                connect(target: parsed)
+            } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
+                connect(target: StudioConnectionTarget(baseURL: parsed.baseURL, token: saved))
+            } else if parsed.isLoopbackHost {
+                connect(target: parsed)
+            } else {
+                pendingConnectionInput = parsed.baseURL.absoluteString
+                showConnectionSheet = true
+            }
+
+        case .invalid:
+            lastIncomingURLString = rawInput
+            pendingConnectionInput = rawInput
             showConnectionSheet = true
         }
     }
@@ -304,10 +581,20 @@ final class StudioAppStore {
         }
     }
 
-    func connect(target: StudioConnectionTarget) {
+    func connect(
+        target: StudioConnectionTarget,
+        preserveHubFocus: Bool = false,
+        recordProfileEntry: Bool = true
+    ) {
         stopBackgroundTasks()
         showConnectionSheet = false
         isSamplePreview = false
+        if !preserveHubFocus {
+            client = defaultClient
+            activeDraftSchemeLoader = nil
+            focusedProjectId = nil
+            lastFocusedActivity = nil
+        }
         activeTarget = target
         lastIncomingURLString = target.baseURL.absoluteString
         lastServerRevision = -1
@@ -326,7 +613,9 @@ final class StudioAppStore {
                 guard !Task.isCancelled else { return }
                 self.applySessionSnapshot(response, initialLoad: true)
                 self.connectionPhase = .connected
-                self.recordProfile(for: response, target: target)
+                if recordProfileEntry {
+                    self.recordProfile(for: response, target: target)
+                }
                 self.startSSEStream(for: target)
             } catch is CancellationError {
                 return
@@ -358,6 +647,11 @@ final class StudioAppStore {
     func disconnect() {
         stopBackgroundTasks()
         isSamplePreview = false
+        client = defaultClient
+        activeDraftSchemeLoader = nil
+        focusedProjectId = nil
+        lastFocusedActivity = nil
+        unseenLiveAnnouncement = nil
         activeTarget = nil
         session = nil
         feedback = nil

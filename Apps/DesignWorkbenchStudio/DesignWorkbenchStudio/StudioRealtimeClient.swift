@@ -1,4 +1,158 @@
+import DesignWorkbenchSwiftailKit
 import Foundation
+
+protocol StudioHTTPTransport: Sendable {
+    func execute(_ request: URLRequest, timeout: TimeInterval) async throws -> (HTTPURLResponse, Data)
+    func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error>
+}
+
+struct URLSessionStudioTransport: StudioHTTPTransport {
+    private let session: URLSession
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 0
+            self.session = URLSession(configuration: config)
+        }
+    }
+
+    func execute(_ request: URLRequest, timeout: TimeInterval) async throws -> (HTTPURLResponse, Data) {
+        var req = request
+        req.timeoutInterval = timeout
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw StudioAPIError.invalidURL
+        }
+        return (http, data)
+    }
+
+    func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw StudioAPIError.invalidURL
+                    }
+                    if http.statusCode == 401 {
+                        throw StudioAPIError.unauthorized
+                    }
+                    guard (200 ..< 300).contains(http.statusCode) else {
+                        throw StudioAPIError.httpError(
+                            statusCode: http.statusCode,
+                            message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+                        )
+                    }
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        continuation.yield(byte)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+struct TailnetStudioTransport: StudioHTTPTransport {
+    let dial: @Sendable () async throws -> any ByteStreamConnection
+    let projectId: String?
+
+    init(
+        projectId: String? = nil,
+        dial: @escaping @Sendable () async throws -> any ByteStreamConnection
+    ) {
+        self.projectId = projectId
+        self.dial = dial
+    }
+
+    func execute(_ request: URLRequest, timeout: TimeInterval) async throws -> (HTTPURLResponse, Data) {
+        guard let url = request.url else {
+            throw StudioAPIError.invalidURL
+        }
+        let targetProjectId = request.value(forHTTPHeaderField: StudioHubConstants.projectHeader) ?? projectId
+        var extraHeaders: [(String, String)] = []
+        if let targetProjectId, !targetProjectId.isEmpty {
+            extraHeaders.append((StudioHubConstants.projectHeader, targetProjectId))
+        }
+        let payload = try TailnetHTTPCodec.serializeRequest(request, extraHeaders: extraHeaders)
+
+        return try await withThrowingTaskGroup(of: (HTTPURLResponse, Data).self) { group in
+            group.addTask {
+                let conn = try await dial()
+                do {
+                    try await conn.write(Array(payload))
+                    let (head, body) = try await TailnetHTTPCodec.readResponse(from: conn)
+                    await conn.close()
+                    return (head.makeHTTPURLResponse(url: url), body)
+                } catch {
+                    await conn.abort()
+                    throw error
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(max(1, timeout)))
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else {
+                throw URLError(.unknown)
+            }
+            group.cancelAll()
+            return first
+        }
+    }
+
+    func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var activeConn: (any ByteStreamConnection)?
+                do {
+                    let targetProjectId = request.value(forHTTPHeaderField: StudioHubConstants.projectHeader) ?? projectId
+                    var extraHeaders: [(String, String)] = []
+                    if let targetProjectId, !targetProjectId.isEmpty {
+                        extraHeaders.append((StudioHubConstants.projectHeader, targetProjectId))
+                    }
+                    let payload = try TailnetHTTPCodec.serializeRequest(request, extraHeaders: extraHeaders)
+                    let conn = try await dial()
+                    activeConn = conn
+                    try await conn.write(Array(payload))
+                    let (head, initial) = try await TailnetHTTPCodec.readResponseHead(from: conn)
+                    if head.statusCode == 401 {
+                        await conn.abort()
+                        throw StudioAPIError.unauthorized
+                    }
+                    guard (200 ..< 300).contains(head.statusCode) else {
+                        await conn.abort()
+                        throw StudioAPIError.httpError(
+                            statusCode: head.statusCode,
+                            message: head.reason.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: head.statusCode) : head.reason
+                        )
+                    }
+                    await TailnetHTTPCodec.streamDecodedBodyBytes(
+                        head: head,
+                        initial: initial,
+                        from: conn,
+                        continuation: continuation
+                    )
+                } catch {
+                    if let activeConn {
+                        await activeConn.abort()
+                    }
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
 
 struct SSEParsedEvent: Sendable, Equatable {
     let event: String
@@ -87,25 +241,20 @@ enum StudioAPIError: LocalizedError, Sendable, Equatable {
 }
 
 struct StudioServerClient: Sendable {
-    private let session: URLSession
+    private let transport: any StudioHTTPTransport
 
     init(session: URLSession? = nil) {
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.requestCachePolicy = .reloadIgnoringLocalCacheData
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 0
-            self.session = URLSession(configuration: config)
-        }
+        self.transport = URLSessionStudioTransport(session: session)
+    }
+
+    init(transport: any StudioHTTPTransport) {
+        self.transport = transport
     }
 
     func fetchSession(target: StudioConnectionTarget) async throws -> StudioSessionResponse {
-        var request = try makeRequest(target: target, path: "/api/session", method: "GET")
-        request.timeoutInterval = 10
+        let request = try makeRequest(target: target, path: "/api/session", method: "GET")
         do {
-            let (data, response) = try await session.data(for: request)
+            let (response, data) = try await transport.execute(request, timeout: 10)
             try validateHTTPResponse(response, data: data)
             return try decodeJSON(StudioSessionResponse.self, from: data)
         } catch let apiError as StudioAPIError {
@@ -130,6 +279,12 @@ struct StudioServerClient: Sendable {
                 )
             }
             throw urlError
+        } catch let pairingError as StudioClientPairingError {
+            throw StudioAPIError.unreachableHost(
+                url: target.baseURL.absoluteString,
+                isPrivateLan: false,
+                underlying: pairingError.localizedDescription
+            )
         }
     }
 
@@ -140,7 +295,7 @@ struct StudioServerClient: Sendable {
         var request = try makeRequest(target: target, path: "/api/live-state", method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(patch)
-        let (data, response) = try await session.data(for: request)
+        let (response, data) = try await transport.execute(request, timeout: 15)
         try validateHTTPResponse(response, data: data)
         let decoded = try decodeJSON(StudioLiveStatePatchResponse.self, from: data)
         return decoded.liveState
@@ -153,7 +308,7 @@ struct StudioServerClient: Sendable {
         var request = try makeRequest(target: target, path: "/api/feedback", method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(payload)
-        let (data, response) = try await session.data(for: request)
+        let (response, data) = try await transport.execute(request, timeout: 15)
         try validateHTTPResponse(response, data: data)
         return try decodeJSON(StudioFeedbackResponse.self, from: data)
     }
@@ -165,19 +320,19 @@ struct StudioServerClient: Sendable {
         var request = try makeRequest(target: target, path: "/api/finalize", method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(payload)
-        let (data, response) = try await session.data(for: request)
+        let (response, data) = try await transport.execute(request, timeout: 15)
         try validateHTTPResponse(response, data: data)
         return try decodeJSON(StudioFinalizeResponse.self, from: data)
     }
 
     func streamEvents(target: StudioConnectionTarget) -> AsyncThrowingStream<StudioSSEEvent, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
+            let liveness = SSELivenessState()
+            let streamTask = Task {
                 do {
                     var request = try makeRequest(target: target, path: "/api/events", method: "GET")
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    let (bytes, response) = try await session.bytes(for: request)
-                    try validateHTTPResponse(response, data: Data())
+                    let bytes = transport.streamBytes(request)
 
                     // Accumulate raw UTF-8 bytes by 0x0A so empty SSE frame delimiter lines are preserved.
                     var lineBuffer: [UInt8] = []
@@ -185,6 +340,7 @@ struct StudioServerClient: Sendable {
 
                     for try await byte in bytes {
                         if Task.isCancelled { break }
+                        liveness.touch()
                         if byte == 0x0A {
                             let line = String(decoding: lineBuffer, as: UTF8.self)
                             lineBuffer.removeAll(keepingCapacity: true)
@@ -205,14 +361,53 @@ struct StudioServerClient: Sendable {
                         }
                     }
                     _ = accumulator.consume(line: "")
+                    if liveness.timedOut {
+                        throw URLError(.timedOut)
+                    }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    if liveness.timedOut {
+                        continuation.finish(throwing: URLError(.timedOut))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+
+            let watchdog = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { break }
+                    if liveness.ageSeconds() > .seconds(35) {
+                        liveness.markTimedOut()
+                        streamTask.cancel()
+                        break
+                    }
+                }
             }
+
+            continuation.onTermination = { _ in
+                watchdog.cancel()
+                streamTask.cancel()
+            }
+        }
+    }
+
+    private final class SSELivenessState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastByteAt = ContinuousClock.now
+        private(set) var timedOut = false
+
+        func touch() {
+            lock.withLock { lastByteAt = .now }
+        }
+
+        func markTimedOut() {
+            lock.withLock { timedOut = true }
+        }
+
+        func ageSeconds() -> Duration {
+            lock.withLock { ContinuousClock.now - lastByteAt }
         }
     }
 

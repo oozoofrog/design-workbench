@@ -1,7 +1,9 @@
+import DesignWorkbenchSwiftailKit
 import Foundation
 import Testing
 @testable import DesignWorkbenchStudio
 
+@Suite(.serialized)
 struct DesignWorkbenchStudioTests {
     @Test func parseConnectionTargetFromDeepLinkAndDirectURL() {
         let direct = StudioConnectionTarget.parse("https://studio.example.ts.net:8443/?t=secret-123")
@@ -398,6 +400,190 @@ struct DesignWorkbenchStudioTests {
         #expect(store.showConnectionSheet == true)
         #expect(store.pendingConnectionInput == "https://remote.example.test")
     }
+
+    @Test func deviceNameSanitizerStripsControlsPreservesJoinersAndCapsUTF8() {
+        let dirty = "  \u{0007}My\u{202E} iPad\u{200D}Pro\u{200C}  \n"
+        let sanitized = PairingDeviceNameSanitizer.sanitize(dirty, fallback: "iPad")
+        #expect(!sanitized.unicodeScalars.contains(Unicode.Scalar(0x0007)!))
+        #expect(!sanitized.unicodeScalars.contains(Unicode.Scalar(0x202E)!))
+        #expect(sanitized.unicodeScalars.contains(Unicode.Scalar(0x200D)!))
+        #expect(sanitized.unicodeScalars.contains(Unicode.Scalar(0x200C)!))
+        #expect(sanitized == "My iPad\u{200D}Pro\u{200C}")
+
+        let empty = PairingDeviceNameSanitizer.sanitize("\u{0000}\u{202E}   ", fallback: "FallbackDevice")
+        #expect(empty == "FallbackDevice")
+
+        let koreanLong = String(repeating: "디자인스튜디오", count: 12)
+        let capped = PairingDeviceNameSanitizer.sanitize(koreanLong, fallback: "Device")
+        #expect(capped.utf8.count <= PairingDeviceNameSanitizer.maxBytes)
+        #expect(String(bytes: Array(capped.utf8), encoding: .utf8) == capped)
+    }
+
+    @Test func incomingRouteClassifierParsesPairSessionConnectAndRejectsInvalid() {
+        let pairURL = "design-workbench://pair#v=1&host=mac.tail.ts.net&port=4747&code=123456"
+        #expect(StudioIncomingRoute.classify(pairURL) == .pairingOffer(pairURL))
+
+        #expect(StudioIncomingRoute.classify("design-workbench://session?project=p_1234abcd") == .hubProject("p_1234abcd"))
+        #expect(StudioIncomingRoute.classify("design-workbench://session/p_5678efgh") == .hubProject("p_5678efgh"))
+
+        let encoded = "http://127.0.0.1:4381"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        if case let .directServer(target) = StudioIncomingRoute.classify("design-workbench://connect?url=\(encoded)") {
+            #expect(target.baseURL.absoluteString == "http://127.0.0.1:4381")
+        } else {
+            Issue.record("Expected directServer route")
+        }
+
+        if case .invalid = StudioIncomingRoute.classify("   ") {
+            // expected
+        } else {
+            Issue.record("Expected invalid route for empty input")
+        }
+    }
+
+    @Test func tailnetHTTPTransportFramesHeadersDecodesChunkedAndStreamsSSE() async throws {
+        let chunkedHTTPResponse = Data(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"ok\"\r\n6\r\n:true}\r\n0\r\n\r\n".utf8
+        )
+        let firstConn = InMemoryByteStreamConnection(chunks: [chunkedHTTPResponse])
+        let transport = TailnetStudioTransport(projectId: "p_demo1234") {
+            firstConn
+        }
+
+        var postRequest = URLRequest(url: URL(string: "http://127.0.0.1/api/feedback")!)
+        postRequest.httpMethod = "POST"
+        postRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        postRequest.httpBody = Data("{\"round\":1}".utf8)
+
+        let (response, data) = try await transport.execute(postRequest, timeout: 5)
+        #expect(response.statusCode == 200)
+        #expect(String(data: data, encoding: .utf8) == "{\"ok\":true}")
+        let wireText = String(data: firstConn.writtenData(), encoding: .utf8) ?? ""
+        #expect(wireText.contains("POST /api/feedback HTTP/1.1\r\n"))
+        #expect(wireText.contains("X-DW-Project-Id: p_demo1234\r\n"))
+        #expect(wireText.contains("Content-Length: 11\r\n"))
+
+        let sseRaw = Data(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: live_state\ndata: {\"revision\":3}\n\n".utf8
+        )
+        let sseConn = InMemoryByteStreamConnection(chunks: [sseRaw.prefix(32), sseRaw.dropFirst(32)])
+        let sseTransport = TailnetStudioTransport(projectId: "p_demo1234") {
+            sseConn
+        }
+        let sseRequest = URLRequest(url: URL(string: "http://127.0.0.1/api/events")!)
+        var acc = SSELineAccumulator()
+        var lineBytes: [UInt8] = []
+        var parsedEvents: [SSEParsedEvent] = []
+        for try await byte in sseTransport.streamBytes(sseRequest) {
+            if byte == 0x0A {
+                let line = String(decoding: lineBytes, as: UTF8.self)
+                lineBytes.removeAll(keepingCapacity: true)
+                if let ev = acc.consume(line: line) {
+                    parsedEvents.append(ev)
+                }
+            } else {
+                lineBytes.append(byte)
+            }
+        }
+        #expect(parsedEvents == [SSEParsedEvent(event: "live_state", data: "{\"revision\":3}")])
+    }
+
+    @Test @MainActor func draftSchemeHandlerEnforcesDraftGetHeadPolicyAndDirectoryRedirect() {
+        let allowedGet = DraftSchemeHandler.evaluateDraftPolicy(
+            for: URL(string: "dw-draft://p_abc/drafts/home/index.html?v=1")!,
+            method: "GET"
+        )
+        #expect(allowedGet.allowed == true)
+        #expect(allowedGet.projectId == "p_abc")
+        #expect(allowedGet.upstreamTarget == "/drafts/home/index.html?v=1")
+
+        let blockedPost = DraftSchemeHandler.evaluateDraftPolicy(
+            for: URL(string: "dw-draft://p_abc/drafts/home")!,
+            method: "POST"
+        )
+        #expect(blockedPost.allowed == false)
+
+        let blockedAPI = DraftSchemeHandler.evaluateDraftPolicy(
+            for: URL(string: "dw-draft://p_abc/api/finalize")!,
+            method: "GET"
+        )
+        #expect(blockedAPI.allowed == false)
+
+        let redirectHTML = DraftSchemeHandler.directoryRedirectHTML(location: "/drafts/home/")
+        let htmlString = redirectHTML.flatMap { String(data: $0, encoding: .utf8) }
+        #expect(htmlString?.contains("location.replace(\"\\/drafts\\/home\\/\")") == true || htmlString?.contains("location.replace(\"/drafts/home/\")") == true)
+        #expect(DraftSchemeHandler.directoryRedirectHTML(location: "/api/session") == nil)
+    }
+
+    @Test @MainActor func hubProjectFocusDoesNotHijackActiveSessionAndHotUpgradesIdleRound() {
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackMockURLProtocol.self]
+        let client = StudioServerClient(session: URLSession(configuration: config))
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+
+        let pOne = HubProjectSummary(
+            projectId: "p_one",
+            projectName: "Project One",
+            projectSlug: "project-one",
+            projectDir: "/tmp/p1",
+            transport: .hub,
+            status: .pending,
+            round: 1,
+            activity: .live,
+            draftCount: 1,
+            updatedAt: "2026-12-07T18:00:00Z",
+            expiresAt: nil,
+            localPort: 4100,
+            lastError: nil
+        )
+        let pTwo = HubProjectSummary(
+            projectId: "p_two",
+            projectName: "Project Two",
+            projectSlug: "project-two",
+            projectDir: "/tmp/p2",
+            transport: .hub,
+            status: .pending,
+            round: 1,
+            activity: .live,
+            draftCount: 1,
+            updatedAt: "2026-12-07T18:01:00Z",
+            expiresAt: nil,
+            localPort: 4101,
+            lastError: nil
+        )
+
+        let pick1 = store.applyHubProjectsUpdate([pOne], hostName: "My Mac")
+        #expect(pick1?.projectId == "p_one")
+        #expect(store.focusedProjectId == "p_one")
+        #expect(store.hubHostName == "My Mac")
+        #expect(store.unseenLiveAnnouncement == nil)
+
+        let pick2 = store.applyHubProjectsUpdate([pOne, pTwo])
+        #expect(pick2 == nil)
+        #expect(store.focusedProjectId == "p_one")
+        #expect(store.unseenLiveAnnouncement?.projectId == "p_two")
+
+        var pOneIdle = pOne
+        pOneIdle.status = .feedbackReceived
+        pOneIdle.activity = .idle
+        let pick3 = store.applyHubProjectsUpdate([pOneIdle, pTwo])
+        #expect(pick3 == nil)
+        #expect(store.focusedProjectId == "p_one")
+        #expect(store.statusBanner?.contains("Round 2") == true)
+
+        var pOneRound2 = pOne
+        pOneRound2.round = 2
+        pOneRound2.status = .pending
+        pOneRound2.activity = .live
+        let pick4 = store.applyHubProjectsUpdate([pOneRound2, pTwo])
+        #expect(pick4?.projectId == "p_one")
+        #expect(store.focusedProjectId == "p_one")
+    }
 }
 
 private final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
@@ -512,4 +698,42 @@ private final class LoopbackMockURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class InMemoryByteStreamConnection: ByteStreamConnection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var readQueue: [Data]
+    private var outgoing = Data()
+
+    init(chunks: [Data]) {
+        self.readQueue = chunks
+    }
+
+    func writtenData() -> Data {
+        lock.withLock { outgoing }
+    }
+
+    func read(upTo maximumLength: Int) async throws -> [UInt8]? {
+        lock.withLock {
+            guard !readQueue.isEmpty else { return nil }
+            let next = readQueue.removeFirst()
+            if next.count <= maximumLength {
+                return Array(next)
+            }
+            let prefix = next.prefix(maximumLength)
+            let remainder = next.dropFirst(maximumLength)
+            readQueue.insert(Data(remainder), at: 0)
+            return Array(prefix)
+        }
+    }
+
+    func write(_ bytes: [UInt8]) async throws {
+        lock.withLock {
+            outgoing.append(contentsOf: bytes)
+        }
+    }
+
+    func finishWriting() async throws {}
+    func close() async {}
+    func abort() async {}
 }

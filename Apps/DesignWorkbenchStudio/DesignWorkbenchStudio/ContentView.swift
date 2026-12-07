@@ -1,3 +1,4 @@
+import DesignWorkbenchSwiftailKit
 import SwiftUI
 
 struct ContentView: View {
@@ -27,9 +28,20 @@ struct ContentView: View {
         .sheet(isPresented: $store.showConnectionSheet) {
             ConnectionSheetView(store: store)
         }
+        .sheet(isPresented: $store.showPairingSheet) {
+            #if os(macOS)
+            if let hub = store.macHub {
+                MacPairingSheet(hub: hub)
+            }
+            #elseif os(iOS)
+            if let client = store.iosHubClient {
+                IOSPairingSheet(client: client)
+            }
+            #endif
+        }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { scanned in
-                store.connect(rawInput: scanned)
+                store.handleIncomingInput(scanned)
             }
         }
         .onChange(of: store.lastIncomingURLString) { _, newValue in
@@ -59,7 +71,8 @@ struct ContentView: View {
                             DraftWebView(
                                 draftURL: draftURL,
                                 token: store.activeTarget?.token,
-                                reloadNonce: store.draftReloadNonce
+                                reloadNonce: store.draftReloadNonce,
+                                schemeLoader: store.activeDraftSchemeLoader
                             )
                         }
                     } else {
@@ -114,6 +127,30 @@ struct ContentView: View {
 
     @ViewBuilder
     private var statusBanners: some View {
+        if let announcement = store.unseenLiveAnnouncement {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.accentColor)
+                Text("\(announcement.projectName) 리뷰 세션이 시작되었습니다.")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Button("전환") {
+                    store.switchToHubProject(announcement)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                Button("닫기") {
+                    store.dismissUnseenAnnouncement()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.accentColor.opacity(0.10))
+        }
+
         if store.connectionPhase == .connecting {
             HStack(spacing: 10) {
                 ProgressView()
@@ -186,14 +223,16 @@ struct ContentView: View {
                         .foregroundStyle(.tint)
                     Text("Design Workbench Studio")
                         .font(.title2.weight(.semibold))
-                    Text("Connect to a tokenized design-workbench review server over Swiftail, Cloudflare, or LAN for real-time dial sync and draft inspection.")
+                    Text(welcomeSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 .padding(.top, 24)
 
-                GroupBox("Quick Connect") {
+                pairedHubSection
+
+                GroupBox("수동 URL 연결 (선택)") {
                     VStack(spacing: 12) {
                         TextField("https://.../?t=... or design-workbench://connect?url=...", text: $quickConnectURL)
                             .textFieldStyle(.roundedBorder)
@@ -318,6 +357,137 @@ struct ContentView: View {
         }
     }
 
+    private var welcomeSubtitle: String {
+        if store.hubModeEnabled {
+            let label = store.hubHostName.isEmpty ? "Mac" : store.hubHostName
+            return "\(label)과(와) 상시 연동되어 있습니다. Mac에서 리뷰를 시작하면 자동으로 열립니다."
+        }
+        return "Mac과 1회 페어링하면 이후부터 URL이나 토큰 없이 모든 프로젝트 시안이 자동으로 연동됩니다."
+    }
+
+    @ViewBuilder
+    private var pairedHubSection: some View {
+        #if os(macOS)
+        if let hub = store.macHub {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label(
+                            hub.nodeSnapshot.state.isRunning
+                                ? "Mac 허브 실행 중 · 페어링 기기 \(hub.pairedPeers.count)대"
+                                : "Mac 허브 상태: \(hub.nodeSnapshot.state.statusCode)",
+                            systemImage: hub.nodeSnapshot.state.isRunning ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right"
+                        )
+                        .foregroundStyle(hub.nodeSnapshot.state.isRunning ? .green : .secondary)
+                        .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button("기기 페어링...") {
+                            store.showPairingSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+
+                    if !hub.pendingApprovals.isEmpty {
+                        Button("승인 대기 요청 \(hub.pendingApprovals.count)건 확인...") {
+                            store.showPairingSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                    }
+
+                    if store.hubProjects.isEmpty {
+                        Text("에이전트나 터미널에서 design-workbench review / studio 를 실행하면 여기에 즉시 나타납니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.hubProjects) { proj in
+                            hubProjectRow(proj)
+                        }
+                    }
+                }
+            } label: {
+                Label("상시 연동 허브", systemImage: "macstudio")
+            }
+        }
+        #elseif os(iOS)
+        if let client = store.iosHubClient {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let paired = client.pairedHost {
+                        HStack {
+                            Label("\(paired.name) 연동됨", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Button("페어링 설정") {
+                                store.showPairingSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if store.hubProjects.isEmpty {
+                            Text("Mac에서 design-workbench review 또는 studio 가 실행되면 자동으로 연결됩니다.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(store.hubProjects) { proj in
+                                hubProjectRow(proj)
+                            }
+                        }
+                    } else {
+                        Text("Mac의 Design Studio 메뉴 막대에서 '기기 페어링...' QR을 연 뒤 스캔하세요.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button {
+                                showQRScanner = true
+                            } label: {
+                                Label("Mac QR 스캔", systemImage: "qrcode.viewfinder")
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("페어링 상태 보기") {
+                                store.showPairingSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            } label: {
+                Label("Mac 상시 연동", systemImage: "ipad.and.iphone")
+            }
+        }
+        #endif
+    }
+
+    private func hubProjectRow(_ proj: HubProjectSummary) -> some View {
+        Button {
+            store.switchToHubProject(proj)
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(proj.activity == .live ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(proj.projectName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("\(proj.activity == .live ? "Live" : "대기") · Round \(proj.round) · 시안 \(proj.draftCount)개")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if store.session != nil {
@@ -332,6 +502,26 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
+                if !store.hubProjects.isEmpty {
+                    Menu {
+                        ForEach(store.hubProjects) { proj in
+                            Button {
+                                store.switchToHubProject(proj)
+                            } label: {
+                                let prefix = proj.activity == .live ? "● " : "○ "
+                                if proj.projectId == store.focusedProjectId {
+                                    Label("\(prefix)\(proj.projectName)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(prefix)\(proj.projectName) (R\(proj.round))")
+                                }
+                            }
+                        }
+                    } label: {
+                        let liveCount = store.hubProjects.filter { $0.activity == .live }.count
+                        Label("프로젝트 (\(liveCount))", systemImage: "rectangle.stack")
+                    }
+                }
+
                 if store.centerStageMode == .draft {
                     Button {
                         store.reloadActiveDraft()
@@ -348,7 +538,10 @@ struct ContentView: View {
                     }
                     Toggle("High Contrast", isOn: $store.previewHighContrast)
                     Divider()
-                    Button("Connection Settings...") {
+                    Button("기기 페어링...") {
+                        store.showPairingSheet = true
+                    }
+                    Button("수동 URL 연결...") {
                         store.showConnectionSheet = true
                     }
                     if store.activeTarget != nil || store.isSamplePreview {
@@ -367,7 +560,13 @@ struct ContentView: View {
                 }
             }
         } else {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    store.showPairingSheet = true
+                } label: {
+                    Label("기기 페어링", systemImage: "qrcode")
+                }
+
                 Button {
                     store.showConnectionSheet = true
                 } label: {

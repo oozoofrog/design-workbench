@@ -13,6 +13,7 @@ import {
   validateHostGateFolder,
 } from "../kc-secret-gate.js";
 import { resolveMountedDrafts } from "../studio/drafts.js";
+import { computeHubProjectId } from "../studio/hub-client.js";
 import { truncateUtf8Bytes } from "../studio/remotedebug.js";
 import {
   extractCloudflaredUrl,
@@ -1380,6 +1381,195 @@ process.exit(1);
     if (service) {
       await service.close();
     }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+async function startMockMacHubServer(opts: {
+  pairedPeerCount: number;
+  nodeState?: string;
+}): Promise<{
+  hubStateDir: string;
+  registrations: Array<Record<string, unknown>>;
+  unregistrations: Array<Record<string, unknown>>;
+  close: () => Promise<void>;
+}> {
+  const hubStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-hub-"));
+  const hubToken = "mock-hub-secret-token";
+  const registrations: Array<Record<string, unknown>> = [];
+  const unregistrations: Array<Record<string, unknown>> = [];
+
+  const statusPayload = {
+    version: 1,
+    pid: process.pid,
+    port: 0,
+    hubToken: "",
+    hostId: "host_mock_mac",
+    hostName: "Mock Studio Mac",
+    fqdn: "mock-mac.example.ts.net",
+    nodeState: opts.nodeState ?? "running",
+    pairedPeerCount: opts.pairedPeerCount,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const server = http.createServer(async (req, res) => {
+    assert.equal(req.headers.origin, undefined);
+    assert.equal(req.headers.authorization, `Bearer ${hubToken}`);
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    const parsedBody = rawBody
+      ? (JSON.parse(rawBody) as Record<string, unknown>)
+      : {};
+
+    if (req.method === "GET" && req.url === "/v1/local/status") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(statusPayload));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/local/sessions") {
+      registrations.push(parsedBody);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, projectId: parsedBody.projectId }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/local/sessions/unregister") {
+      unregistrations.push(parsedBody);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  statusPayload.port = addr.port;
+
+  fs.writeFileSync(
+    path.join(hubStateDir, "hub.json"),
+    JSON.stringify({
+      ...statusPayload,
+      hubToken,
+    }),
+    { mode: 0o600 },
+  );
+
+  return {
+    hubStateDir,
+    registrations,
+    unregistrations,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(hubStateDir, { recursive: true, force: true });
+    },
+  };
+}
+
+test("startReviewService auto-selects 'hub' transport when Mac Hub is running with paired peers and hands off final snapshot on close", async () => {
+  const dir = initTempProject("dw-hub-auto-");
+  const mockHub = await startMockMacHubServer({ pairedPeerCount: 1 });
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const expectedProjectId = computeHubProjectId(dir);
+
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "auto",
+      hubStateDir: mockHub.hubStateDir,
+      autoLaunchHub: false,
+      swiftailBin: "/nonexistent/swiftail",
+      cloudflaredBin: "/nonexistent/cloudflared",
+    });
+
+    assert.equal(service.transport, "hub");
+    assert.equal(
+      service.appUrl,
+      `design-workbench://session?project=${encodeURIComponent(expectedProjectId)}`,
+    );
+    assert.equal(service.getStatus().transport, "hub");
+    assert.equal(service.hub?.projectId, expectedProjectId);
+    assert.equal(service.hub?.pairedPeerCount, 1);
+    assert.equal(mockHub.registrations.length, 1);
+    assert.equal(mockHub.registrations[0]?.projectId, expectedProjectId);
+
+    const payload = service.toJsonPayload();
+    assert.equal(payload.transport, "hub");
+
+    await service.close();
+    service = null;
+
+    assert.equal(mockHub.unregistrations.length, 1);
+    const unreg = mockHub.unregistrations[0]!;
+    assert.equal(unreg.projectId, expectedProjectId);
+    const lastSnap = unreg.lastSessionSnapshot as {
+      session?: { project?: { slug?: string } };
+    };
+    assert.ok(lastSnap?.session?.project?.slug);
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    await mockHub.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startReviewService with unpaired Mac Hub registers session locally while falling back to cloudflared for remote transport", async () => {
+  const dir = initTempProject("dw-hub-unpaired-");
+  const mockHub = await startMockMacHubServer({ pairedPeerCount: 0 });
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-cf-hub-"));
+  const mockCf = path.join(mockBinDir, "cloudflared");
+
+  fs.writeFileSync(
+    mockCf,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+console.error("INF |  https://unpaired-fallback.trycloudflare.com  |");
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+'
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  const expectedProjectId = computeHubProjectId(dir);
+
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "auto",
+      hubStateDir: mockHub.hubStateDir,
+      autoLaunchHub: false,
+      swiftailBin: "/nonexistent/swiftail",
+      cloudflaredBin: mockCf,
+      tunnelTimeoutMs: 5000,
+    });
+
+    assert.equal(service.transport, "cloudflared");
+    assert.ok(
+      service.remoteUrl.startsWith(
+        "https://unpaired-fallback.trycloudflare.com/?t=",
+      ),
+    );
+    assert.ok(service.appUrl.startsWith("design-workbench://connect?url="));
+    assert.equal(mockHub.registrations.length, 1);
+    assert.equal(mockHub.registrations[0]?.projectId, expectedProjectId);
+    assert.equal(mockHub.registrations[0]?.transport, "cloudflared");
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    await mockHub.close();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(mockBinDir, { recursive: true, force: true });
   }
