@@ -428,6 +428,11 @@ struct StudioConnectionTarget: Sendable, Equatable, Hashable {
         return false
     }
 
+    var isLoopbackHost: Bool {
+        guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }
+
     static func parse(_ rawInput: String, fallbackToken: String? = nil) -> StudioConnectionTarget? {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

@@ -279,6 +279,125 @@ struct DesignWorkbenchStudioTests {
         #expect(store.connectionPhase == .disconnected)
         #expect(store.actionError == nil)
     }
+
+    @Test @MainActor func selectDraftSyncsMatchingCandidateAndPreservesWhenUnlinked() async throws {
+        RecordingLiveStateURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecordingLiveStateURLProtocol.self]
+        let client = StudioServerClient(session: URLSession(configuration: config))
+
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        store.loadSamplePreview()
+
+        let baseCandidate = try #require(store.session?.candidates.first)
+        var cand1 = baseCandidate
+        cand1.id = "wiley-classic-print"
+        cand1.name = "Wiley Classic Print"
+        cand1.defaultDials = DialSettings(density: 38, warmth: 45, borderClarity: 55, roundness: 50, motion: 45)
+
+        var cand2 = baseCandidate
+        cand2.id = "modern-ereader-yellow"
+        cand2.name = "Modern Ereader Yellow"
+        cand2.defaultDials = DialSettings(density: 64, warmth: 55, borderClarity: 60, roundness: 65, motion: 40)
+
+        var session = try #require(store.session)
+        session.candidates = [cand1, cand2]
+
+        let draft1 = MountedDraftInfo(
+            id: "wiley-classic-print",
+            label: "Classic Print",
+            relativePath: "docs/design/classic.html",
+            url: "/drafts/wiley-classic-print",
+            candidateId: "wiley-classic-print"
+        )
+        let draft2 = MountedDraftInfo(
+            id: "modern-ereader-yellow",
+            label: "Modern eReader",
+            relativePath: "docs/design/ereader.html",
+            url: "/drafts/modern-ereader-yellow",
+            candidateId: "modern-ereader-yellow"
+        )
+        let overviewDraft = MountedDraftInfo(
+            id: "overview-sheet",
+            label: "Overview",
+            relativePath: "docs/design/overview.html",
+            url: "/drafts/overview-sheet",
+            candidateId: nil
+        )
+
+        store.isSamplePreview = false
+        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok")
+        store.session = session
+        store.drafts = [draft1, draft2, overviewDraft]
+        store.selectedCandidateId = cand1.id
+        store.activeDraftId = draft1.id
+        store.dials = cand1.defaultDials
+
+        try await Task.sleep(for: .milliseconds(220))
+        RecordingLiveStateURLProtocol.reset()
+
+        store.selectDraft(draft2)
+        #expect(store.activeDraftId == "modern-ereader-yellow")
+        #expect(store.selectedCandidateId == "modern-ereader-yellow")
+        #expect(store.dials.density == 64)
+
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(RecordingLiveStateURLProtocol.liveStateRequestCount() == 1)
+
+        store.selectDraft(overviewDraft)
+        #expect(store.activeDraftId == "overview-sheet")
+        #expect(store.selectedCandidateId == "modern-ereader-yellow")
+    }
+
+    @Test @MainActor func handleIncomingLoopbackURLConnectsImmediatelyWithoutToken() {
+        let memoryTokens = InMemoryTokenStore()
+        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackMockURLProtocol.self]
+        let client = StudioServerClient(session: URLSession(configuration: config))
+
+        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        store.showConnectionSheet = true
+
+        let encoded127 = "http://127.0.0.1:4381"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encoded127)")!)
+
+        #expect(store.connectionPhase == .connecting)
+        #expect(store.showConnectionSheet == false)
+        #expect(store.activeTarget?.baseURL.absoluteString == "http://127.0.0.1:4381")
+        #expect(store.activeTarget?.token == nil)
+        #expect(store.activeTarget?.isLoopbackHost == true)
+        store.cancelConnection()
+
+        store.showConnectionSheet = true
+        let encodedLocalhost = "http://localhost:4381"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encodedLocalhost)")!)
+
+        #expect(store.connectionPhase == .connecting)
+        #expect(store.showConnectionSheet == false)
+        #expect(store.activeTarget?.baseURL.absoluteString == "http://localhost:4381")
+        #expect(store.activeTarget?.token == nil)
+        #expect(store.activeTarget?.isLoopbackHost == true)
+        store.cancelConnection()
+
+        let encodedRemote = "https://remote.example.test"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encodedRemote)")!)
+
+        #expect(store.connectionPhase == .disconnected)
+        #expect(store.showConnectionSheet == true)
+        #expect(store.pendingConnectionInput == "https://remote.example.test")
+    }
 }
 
 private final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
@@ -323,6 +442,72 @@ private final class MockStudioURLProtocol: URLProtocol, @unchecked Sendable {
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class RecordingLiveStateURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count: Int = 0
+
+    static func reset() {
+        lock.withLock { count = 0 }
+    }
+
+    static func liveStateRequestCount() -> Int {
+        lock.withLock { count }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        if request.url?.path == "/api/live-state" {
+            Self.lock.withLock { Self.count += 1 }
+        }
+        let body = """
+        {
+          "ok": true,
+          "liveState": {
+            "revision": 2,
+            "updatedAt": "2026-12-07T08:30:00Z",
+            "selectedCandidateId": "modern-ereader-yellow",
+            "dials": {"density": 64, "warmth": 55, "borderClarity": 60, "roundness": 65, "motion": 40},
+            "rejectedPatterns": [],
+            "notes": "",
+            "activeDraftId": "modern-ereader-yellow"
+          }
+        }
+        """
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class LoopbackMockURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 500,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 

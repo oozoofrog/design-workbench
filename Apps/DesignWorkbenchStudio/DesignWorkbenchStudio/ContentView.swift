@@ -99,7 +99,7 @@ struct ContentView: View {
                 ForEach(store.drafts) { draft in
                     let active = draft.id == store.activeDraft?.id
                     Button(draft.label) {
-                        store.activeDraftId = draft.id
+                        store.selectDraft(draft)
                     }
                     .buttonStyle(.bordered)
                     .tint(active ? .accentColor : .secondary)

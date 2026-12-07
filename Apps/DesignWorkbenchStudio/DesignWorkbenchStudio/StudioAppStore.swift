@@ -246,9 +246,32 @@ final class StudioAppStore {
             connect(target: parsed)
         } else if let saved = tokenStore.loadToken(for: parsed.canonicalKey) {
             connect(target: StudioConnectionTarget(baseURL: parsed.baseURL, token: saved))
+        } else if parsed.isLoopbackHost {
+            connect(target: parsed)
         } else {
             pendingConnectionInput = parsed.baseURL.absoluteString
             showConnectionSheet = true
+        }
+    }
+
+    func selectDraft(_ draft: MountedDraftInfo) {
+        let draftChanged = activeDraftId != draft.id
+        var candidateChanged = false
+
+        isApplyingRemoteState = true
+        activeDraftId = draft.id
+        if let candidateId = draft.candidateId,
+           let candidate = session?.candidates.first(where: { $0.id == candidateId }),
+           selectedCandidateId != candidate.id {
+            selectedCandidateId = candidate.id
+            dials = candidate.defaultDials
+            dials3D = candidate.default3D
+            candidateChanged = true
+        }
+        isApplyingRemoteState = false
+
+        if draftChanged || candidateChanged {
+            scheduleLiveStatePush()
         }
     }
 
