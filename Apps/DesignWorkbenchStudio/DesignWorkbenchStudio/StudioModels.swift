@@ -288,17 +288,17 @@ enum ReviewStatus: String, Codable, Sendable, Hashable {
 
 enum ReviewTransport: String, Codable, Sendable, Hashable {
     case hub
-    case swiftail
-    case cloudflared
-    case lan
     case local
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        // Older review-session snapshots wrote retired transport names; any unknown value collapses to `.local`.
+        self = ReviewTransport(rawValue: raw) ?? .local
+    }
 
     var badgeTitle: String {
         switch self {
         case .hub: "Paired Mac"
-        case .swiftail: "Swiftail"
-        case .cloudflared: "Cloudflare"
-        case .lan: "LAN"
         case .local: "Local"
         }
     }
@@ -415,14 +415,7 @@ struct StudioSSEDecision: Codable, Sendable, Equatable {
     var liveState: StudioLiveState
 }
 
-struct ConnectionProfile: Codable, Sendable, Equatable, Hashable, Identifiable {
-    var id: String
-    var name: String
-    var baseURLString: String
-    var lastConnectedAt: Date
-    var lastTransport: ReviewTransport?
-}
-
+/// Internal loopback connection target for the embedded Mac Hub review server.
 struct StudioConnectionTarget: Sendable, Equatable, Hashable {
     let baseURL: URL
     let token: String?
@@ -431,81 +424,15 @@ struct StudioConnectionTarget: Sendable, Equatable, Hashable {
         baseURL.absoluteString
     }
 
-    var isPrivateLanIP: Bool {
-        guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return false }
-        if host.hasSuffix(".local") { return true }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else { return false }
-        let (a, b) = (parts[0], parts[1])
-        if a == 10 { return true }
-        if a == 192 && b == 168 { return true }
-        if a == 172 && (16...31).contains(b) { return true }
-        return false
-    }
-
     var isLoopbackHost: Bool {
         guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return false }
         return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
-    }
-
-    static func parse(_ rawInput: String, fallbackToken: String? = nil) -> StudioConnectionTarget? {
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        guard let components = URLComponents(string: trimmed) else {
-            if !trimmed.contains("://"),
-               let assumed = URLComponents(string: "https://\(trimmed)") {
-                return parseComponents(assumed, fallbackToken: fallbackToken)
-            }
-            return nil
-        }
-
-        if components.scheme?.lowercased() == "design-workbench" {
-            let nested = components.queryItems?.first(where: { $0.name == "url" })?.value
-            if let nested, !nested.isEmpty {
-                let directToken = components.queryItems?.first(where: { $0.name == "t" || $0.name == "token" })?.value
-                return parse(nested, fallbackToken: directToken ?? fallbackToken)
-            }
-            return nil
-        }
-
-        return parseComponents(components, fallbackToken: fallbackToken)
-    }
-
-    private static func parseComponents(
-        _ components: URLComponents,
-        fallbackToken: String?
-    ) -> StudioConnectionTarget? {
-        guard let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty else {
-            return nil
-        }
-
-        var token = components.queryItems?.first(where: { $0.name == "t" || $0.name == "token" })?.value
-        if token == nil, let fragment = components.fragment, !fragment.isEmpty {
-            let fragItems = URLComponents(string: "?\(fragment)")?.queryItems
-            token = fragItems?.first(where: { $0.name == "t" || $0.name == "token" })?.value
-        }
-
-        var originComponents = URLComponents()
-        originComponents.scheme = scheme
-        originComponents.host = host
-        originComponents.port = components.port
-
-        guard let baseURL = originComponents.url else { return nil }
-        let resolvedToken = [token, fallbackToken]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-        return StudioConnectionTarget(baseURL: baseURL, token: resolvedToken)
     }
 }
 
 enum StudioIncomingRoute: Equatable, Sendable {
     case pairingOffer(String)
     case hubProject(String)
-    case directServer(StudioConnectionTarget)
     case invalid(String)
 
     static func classify(_ rawInput: String) -> StudioIncomingRoute {
@@ -531,9 +458,6 @@ enum StudioIncomingRoute: Equatable, Sendable {
             }
         }
 
-        if let target = StudioConnectionTarget.parse(trimmed) {
-            return .directServer(target)
-        }
         return .invalid(rawInput)
     }
 }

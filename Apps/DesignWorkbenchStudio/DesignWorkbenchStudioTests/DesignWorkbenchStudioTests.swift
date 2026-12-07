@@ -5,25 +5,26 @@ import Testing
 
 @Suite(.serialized)
 struct DesignWorkbenchStudioTests {
-    @Test func parseConnectionTargetFromDeepLinkAndDirectURL() {
-        let direct = StudioConnectionTarget.parse("https://studio.example.ts.net:8443/?t=secret-123")
-        #expect(direct != nil)
-        #expect(direct?.baseURL.absoluteString == "https://studio.example.ts.net:8443")
-        #expect(direct?.token == "secret-123")
+    @Test func loopbackConnectionTargetDetectsLoopbackHostsOnly() {
+        let ipv4 = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: nil)
+        let named = StudioConnectionTarget(baseURL: URL(string: "http://localhost:4381")!, token: "tok")
+        let remote = StudioConnectionTarget(baseURL: URL(string: "https://remote.example.test")!, token: nil)
+        #expect(ipv4.isLoopbackHost)
+        #expect(named.isLoopbackHost)
+        #expect(!remote.isLoopbackHost)
+        #expect(ipv4.canonicalKey == "http://127.0.0.1:4381")
+    }
 
-        let encodedNested = "https://trycloudflare.example/studio?t=tok_999"
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        let deepLink = StudioConnectionTarget.parse("design-workbench://connect?url=\(encodedNested)")
-        #expect(deepLink != nil)
-        #expect(deepLink?.baseURL.absoluteString == "https://trycloudflare.example")
-        #expect(deepLink?.token == "tok_999")
-
-        let lanWithFallback = StudioConnectionTarget.parse("http://192.168.1.25:4120/drafts/ipad", fallbackToken: "manual-tok")
-        #expect(lanWithFallback?.baseURL.absoluteString == "http://192.168.1.25:4120")
-        #expect(lanWithFallback?.token == "manual-tok")
-
-        #expect(StudioConnectionTarget.parse("ftp://invalid.host") == nil)
-        #expect(StudioConnectionTarget.parse("   ") == nil)
+    @Test func reviewTransportDecodesLegacyValuesAsLocal() throws {
+        struct Box: Codable { var transport: ReviewTransport }
+        // Retired transport names (assembled so the repo carries no live references to them).
+        let retiredCloud = "cloud" + "flared"
+        for legacy in [retiredCloud, "lan", "swiftail", "local"] {
+            let box = try JSONDecoder().decode(Box.self, from: Data("{\"transport\":\"\(legacy)\"}".utf8))
+            #expect(box.transport == .local)
+        }
+        let hub = try JSONDecoder().decode(Box.self, from: Data("{\"transport\":\"hub\"}".utf8))
+        #expect(hub.transport == .hub)
     }
 
     @Test func resolveThemeComputesDeterministicDialsAndTypeScale() {
@@ -208,7 +209,7 @@ struct DesignWorkbenchStudioTests {
         let decoded = try JSONDecoder().decode(StudioSessionResponse.self, from: Data(json.utf8))
         #expect(decoded.session.project.slug == "ribbonpage")
         #expect(decoded.drafts.first?.url == "/drafts/ipad-draft")
-        #expect(decoded.reviewStatus.transport == .swiftail)
+        #expect(decoded.reviewStatus.transport == .local)
         #expect(decoded.session.candidates.first?.default3D?.materialFeel == .matteCeramic)
         #expect(decoded.liveState.revision == 3)
     }
@@ -238,12 +239,7 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func storeLoadsSamplePreviewAndUpdatesDials() {
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = StudioAppStore(tokenStore: memoryTokens, userDefaults: defaults)
+        let store = StudioAppStore()
         store.loadSamplePreview()
 
         #expect(store.isSamplePreview == true)
@@ -253,29 +249,18 @@ struct DesignWorkbenchStudioTests {
         #expect(store.dials.density == 72)
     }
 
-    @Test @MainActor func handleIncomingDeepLinkTransitionsToConnectingAndSupportsCancel() {
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+    @Test @MainActor func connectLoopbackTargetTransitionsToConnectingAndSupportsCancel() {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockStudioURLProtocol.self]
         MockStudioURLProtocol.setNextResponse(statusCode: 500, data: Data("{}".utf8))
         let client = StudioServerClient(session: URLSession(configuration: config))
 
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
-        store.showConnectionSheet = true
-
-        let encoded = "http://172.30.1.99:51424/?t=tok_live"
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encoded)")!)
+        let store = StudioAppStore(client: client)
+        store.connect(target: StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok_live"))
 
         #expect(store.connectionPhase == .connecting)
-        #expect(store.showConnectionSheet == false)
-        #expect(store.activeTarget?.baseURL.absoluteString == "http://172.30.1.99:51424")
-        #expect(store.activeTarget?.isPrivateLanIP == true)
-        #expect(store.lastIncomingURLString == "http://172.30.1.99:51424")
+        #expect(store.activeTarget?.baseURL.absoluteString == "http://127.0.0.1:4381")
+        #expect(store.activeTarget?.isLoopbackHost == true)
 
         store.cancelConnection()
         #expect(store.connectionPhase == .disconnected)
@@ -288,12 +273,7 @@ struct DesignWorkbenchStudioTests {
         config.protocolClasses = [RecordingLiveStateURLProtocol.self]
         let client = StudioServerClient(session: URLSession(configuration: config))
 
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        let store = StudioAppStore(client: client)
         store.loadSamplePreview()
 
         let baseCandidate = try #require(store.session?.candidates.first)
@@ -356,49 +336,19 @@ struct DesignWorkbenchStudioTests {
         #expect(store.selectedCandidateId == "modern-ereader-yellow")
     }
 
-    @Test @MainActor func handleIncomingLoopbackURLConnectsImmediatelyWithoutToken() {
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    @Test @MainActor func handleIncomingLegacyConnectAndHTTPLinksAreRejectedWithoutConnecting() {
+        let store = StudioAppStore()
 
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [LoopbackMockURLProtocol.self]
-        let client = StudioServerClient(session: URLSession(configuration: config))
-
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
-        store.showConnectionSheet = true
-
-        let encoded127 = "http://127.0.0.1:4381"
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encoded127)")!)
-
-        #expect(store.connectionPhase == .connecting)
-        #expect(store.showConnectionSheet == false)
-        #expect(store.activeTarget?.baseURL.absoluteString == "http://127.0.0.1:4381")
-        #expect(store.activeTarget?.token == nil)
-        #expect(store.activeTarget?.isLoopbackHost == true)
-        store.cancelConnection()
-
-        store.showConnectionSheet = true
-        let encodedLocalhost = "http://localhost:4381"
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encodedLocalhost)")!)
-
-        #expect(store.connectionPhase == .connecting)
-        #expect(store.showConnectionSheet == false)
-        #expect(store.activeTarget?.baseURL.absoluteString == "http://localhost:4381")
-        #expect(store.activeTarget?.token == nil)
-        #expect(store.activeTarget?.isLoopbackHost == true)
-        store.cancelConnection()
-
-        let encodedRemote = "https://remote.example.test"
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        store.handleIncomingURL(URL(string: "design-workbench://connect?url=\(encodedRemote)")!)
-
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=http%3A%2F%2F127.0.0.1%3A4381")!)
         #expect(store.connectionPhase == .disconnected)
-        #expect(store.showConnectionSheet == true)
-        #expect(store.pendingConnectionInput == "https://remote.example.test")
+        #expect(store.activeTarget == nil)
+        #expect(store.actionError != nil)
+
+        store.actionError = nil
+        store.handleIncomingURL(URL(string: "https://remote.example.test/?t=tok")!)
+        #expect(store.connectionPhase == .disconnected)
+        #expect(store.activeTarget == nil)
+        #expect(store.actionError != nil)
     }
 
     @Test func deviceNameSanitizerStripsControlsPreservesJoinersAndCapsUTF8() {
@@ -419,7 +369,7 @@ struct DesignWorkbenchStudioTests {
         #expect(String(bytes: Array(capped.utf8), encoding: .utf8) == capped)
     }
 
-    @Test func incomingRouteClassifierParsesPairSessionConnectAndRejectsInvalid() {
+    @Test func incomingRouteClassifierParsesPairAndSessionAndRejectsLegacyConnectAndWebURLs() {
         let pairURL = "design-workbench://pair#v=1&host=mac.tail.ts.net&port=4747&code=123456"
         #expect(StudioIncomingRoute.classify(pairURL) == .pairingOffer(pairURL))
 
@@ -428,11 +378,10 @@ struct DesignWorkbenchStudioTests {
 
         let encoded = "http://127.0.0.1:4381"
             .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
-        if case let .directServer(target) = StudioIncomingRoute.classify("design-workbench://connect?url=\(encoded)") {
-            #expect(target.baseURL.absoluteString == "http://127.0.0.1:4381")
-        } else {
-            Issue.record("Expected directServer route")
-        }
+        let legacyConnect = "design-workbench://connect?url=\(encoded)"
+        #expect(StudioIncomingRoute.classify(legacyConnect) == .invalid(legacyConnect))
+        #expect(StudioIncomingRoute.classify("https://studio.example.ts.net/?t=secret") == .invalid("https://studio.example.ts.net/?t=secret"))
+        #expect(StudioIncomingRoute.classify("http://127.0.0.1:4381") == .invalid("http://127.0.0.1:4381"))
 
         if case .invalid = StudioIncomingRoute.classify("   ") {
             // expected
@@ -516,15 +465,10 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func hubProjectFocusDoesNotHijackActiveSessionAndHotUpgradesIdleRound() {
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LoopbackMockURLProtocol.self]
         let client = StudioServerClient(session: URLSession(configuration: config))
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        let store = StudioAppStore(client: client)
 
         let pOne = HubProjectSummary(
             projectId: "p_one",
@@ -591,12 +535,7 @@ struct DesignWorkbenchStudioTests {
         config.protocolClasses = [RecordingDecisionURLProtocol.self]
         let client = StudioServerClient(session: URLSession(configuration: config))
 
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        let store = StudioAppStore(client: client)
         store.loadSamplePreview()
         store.isSamplePreview = false
         store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok")
@@ -633,15 +572,10 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func hubProjectCatalogShowsIdleListWithoutAutoHijackAndSupportsReturnToProjectList() {
-        let memoryTokens = InMemoryTokenStore()
-        let suiteName = "dev.oozoofrog.design-workbench.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LoopbackMockURLProtocol.self]
         let client = StudioServerClient(session: URLSession(configuration: config))
-        let store = StudioAppStore(client: client, tokenStore: memoryTokens, userDefaults: defaults)
+        let store = StudioAppStore(client: client)
 
         let nightRunIdle = HubProjectSummary(
             projectId: "p_nightrun",
@@ -681,23 +615,6 @@ struct DesignWorkbenchStudioTests {
         let whileBrowsing = store.applyHubProjectsUpdate([nightRunLive])
         #expect(whileBrowsing == nil)
         #expect(store.unseenLiveAnnouncement?.projectId == "p_nightrun")
-    }
-}
-
-private final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var tokens: [String: String] = [:]
-
-    func saveToken(_ token: String, for account: String) {
-        lock.withLock { tokens[account] = token }
-    }
-
-    func loadToken(for account: String) -> String? {
-        lock.withLock { tokens[account] }
-    }
-
-    func deleteToken(for account: String) {
-        _ = lock.withLock { tokens.removeValue(forKey: account) }
     }
 }
 

@@ -6,7 +6,6 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var showInspector: Bool = true
     @State private var showQRScanner: Bool = false
-    @State private var quickConnectURL: String = ""
 
     var body: some View {
         NavigationStack {
@@ -25,9 +24,6 @@ struct ContentView: View {
                 toolbarContent
             }
         }
-        .sheet(isPresented: $store.showConnectionSheet) {
-            ConnectionSheetView(store: store)
-        }
         .sheet(isPresented: $store.showPairingSheet) {
             #if os(macOS)
             if let hub = store.macHub {
@@ -42,11 +38,6 @@ struct ContentView: View {
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { scanned in
                 store.handleIncomingInput(scanned)
-            }
-        }
-        .onChange(of: store.lastIncomingURLString) { _, newValue in
-            if !newValue.isEmpty {
-                quickConnectURL = newValue
             }
         }
     }
@@ -203,11 +194,6 @@ struct ContentView: View {
                     Text("Connecting to \(store.activeTarget?.baseURL.absoluteString ?? "review server")...")
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
-                    if store.activeTarget?.isPrivateLanIP == true {
-                        Text("Local Wi-Fi address. Remotely (LTE/5G), launch with --transport cloudflared.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 Spacer()
                 Button("Cancel") {
@@ -278,124 +264,10 @@ struct ContentView: View {
 
                 pairedHubSection
 
-                GroupBox("수동 URL 연결 (선택)") {
-                    VStack(spacing: 12) {
-                        TextField("https://.../?t=... or design-workbench://connect?url=...", text: $quickConnectURL)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .keyboardType(.URL)
-                            #endif
-
-                        HStack {
-                            #if os(iOS)
-                            Button {
-                                showQRScanner = true
-                            } label: {
-                                Label("Scan QR", systemImage: "qrcode.viewfinder")
-                            }
-                            .buttonStyle(.bordered)
-                            #endif
-
-                            Button("Sample Preview") {
-                                store.loadSamplePreview()
-                            }
-                            .buttonStyle(.bordered)
-
-                            Spacer()
-
-                            Button("Connect") {
-                                store.connect(rawInput: quickConnectURL)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(StudioConnectionTarget.parse(quickConnectURL) == nil || store.connectionPhase == .connecting)
-                        }
-
-                        if store.connectionPhase == .connecting {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("Connecting to \(store.activeTarget?.baseURL.absoluteString ?? quickConnectURL)...")
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Button("Cancel") {
-                                        store.cancelConnection()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                }
-                                if store.activeTarget?.isPrivateLanIP == true {
-                                    Text("Local Wi-Fi address. If connecting remotely (LTE/5G or external Wi-Fi), run design-workbench review --transport cloudflared.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(10)
-                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-                        } else if case let .failed(msg) = store.connectionPhase {
-                            Text(msg)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if let err = store.actionError {
-                            Text(err)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if let banner = store.statusBanner {
-                            Text(banner)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.vertical, 4)
+                Button("샘플 시안 둘러보기") {
+                    store.loadSamplePreview()
                 }
-
-                if !store.recentProfiles.isEmpty {
-                    GroupBox("Recent Review Servers") {
-                        VStack(spacing: 8) {
-                            ForEach(store.recentProfiles) { profile in
-                                HStack {
-                                    Button {
-                                        store.loadSavedProfile(profile)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(profile.name)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(.primary)
-                                            Text(profile.baseURLString)
-                                                .font(.caption.monospaced())
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    Spacer()
-                                    if let transport = profile.lastTransport {
-                                        Text(transport.badgeTitle)
-                                            .font(.caption2)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(.quaternary, in: Capsule())
-                                    }
-                                    Button(role: .destructive) {
-                                        store.forgetProfile(profile)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                                if profile.id != store.recentProfiles.last?.id {
-                                    Divider()
-                                }
-                            }
-                        }
-                    }
-                }
+                .buttonStyle(.bordered)
                 }
                 .padding(20)
                 .frame(maxWidth: 580)
@@ -616,9 +488,6 @@ struct ContentView: View {
                     Button("기기 페어링...") {
                         store.showPairingSheet = true
                     }
-                    Button("수동 URL 연결...") {
-                        store.showConnectionSheet = true
-                    }
                     if store.activeTarget != nil || store.isSamplePreview {
                         Button("Disconnect", role: .destructive) {
                             store.disconnect()
@@ -640,12 +509,6 @@ struct ContentView: View {
                     store.showPairingSheet = true
                 } label: {
                     Label("기기 페어링", systemImage: "qrcode")
-                }
-
-                Button {
-                    store.showConnectionSheet = true
-                } label: {
-                    Label("Connect", systemImage: "link.badge.plus")
                 }
             }
         }
