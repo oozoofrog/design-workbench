@@ -26,15 +26,22 @@ Use this skill when starting UI/3D design from scratch or unifying an existing p
    - **Anti-slop default rule**: Do NOT default to 1st-wave purple/indigo SaaS gradients (`#6366F1`/`#8B5CF6`) or 2nd-wave warm-cream (`#F4F1EA`) + terracotta (`#D97757`) unless the user explicitly requested them.
    - If `platforms` includes `"3d"`, follow `references/3d-design-contract.md` strictly for every candidate's `default3D`.
 
-## Phase 3: Interactive Local Studio Co-Design
-1. Launch the local Studio bound to `127.0.0.1`:
+## Phase 3: Interactive Local or Remote Studio Co-Design
+1. Launch Studio locally (`127.0.0.1`), or launch the **Remote Design Draft Review Service** when the user wants to review interactive drafts on iPad/iPhone/remote devices:
    ```sh
-   design-workbench studio --project <dir>
+   # Local Studio (127.0.0.1)
+   design-workbench studio --project <dir> [--draft docs/design/draft.html]
+
+   # Remote tokenized HTTPS tunnel + optional RemoteDebug Review Inbox bridge
+   design-workbench review --project <dir> [--draft docs/design/draft.html] [--transport cloudflared|lan|local|auto] [--remotedebug] [--rd-project <name|path>] [--ttl 120] [--wait] [--json]
    ```
-2. Walk the user through comparing the live specimens side by side (Web + Apple Native schematic + interactive 3D stage), adjusting the plain-language dials (정보 밀도, 온도감, 경계 선명도, 모서리 촉감, 움직임, plus 3D 조명/재질/카메라/모션 예산), tagging rejected patterns ("이런 건 빼주세요"), and adding plain notes.
-3. Handle the user's Studio outcome:
+   - `session.drafts` (optional array of `{ id, label, path, candidateId?, entryPoint? }`) or repeatable `--draft <path>` mounts project-local HTML/bundle prototypes at `/drafts/<id>` as a Draft Prototype tab inside Studio. Paths escaping `projectDir` are rejected.
+   - External transports enforce a 32-byte capability token (`?t=<token>` sets an `HttpOnly; SameSite=Lax` cookie and redirects to a clean URL) and `Cache-Control: no-store`.
+   - With `--remotedebug`, `design-workbench review` submits the remote link, draft media, and candidate `option_groups` to RemoteDebug Review Inbox and receives `approve` / `revise` / `hold` callbacks locally on `POST /api/remotedebug-callback`.
+2. Walk the user through comparing the live specimens (and mounted Draft Prototype) side by side (Web + Apple Native schematic + interactive 3D stage), adjusting the plain-language dials (정보 밀도, 온도감, 경계 선명도, 모서리 촉감, 움직임, plus 3D 조명/재질/카메라/모션 예산), tagging rejected patterns ("이런 건 빼주세요"), and adding plain notes.
+3. Handle the user's Studio or RemoteDebug outcome:
    - **Round 2 refinement** (`.design-env/feedback.json` saved): Read `feedback.json`, increment `session.round`, refine the 2–3 candidates around the user's notes and rejects, overwrite `.design-env/session.json`, and invite the user to refresh Studio.
-   - **Lock & Finalize** (`.design-env/decisions.json` saved): Studio automatically runs the compiler, or proceed to Phase 4 to verify.
+   - **Lock & Finalize** (`.design-env/decisions.json` saved): Studio or RemoteDebug `approve` callback automatically runs the compiler, or proceed to Phase 4 to verify.
 
 ## Phase 4: Compile & Handoff to Design Environment
 1. Compile (or re-compile) the locked Design Environment:

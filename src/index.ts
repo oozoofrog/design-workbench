@@ -8,4 +8,7 @@ export * from "./compiler/emit-docs.js";
 export * from "./compiler/emit-skill.js";
 export * from "./lint/sync-check.js";
 export * from "./lint/linter.js";
+export * from "./studio/drafts.js";
+export * from "./studio/remotedebug.js";
 export * from "./studio/server.js";
+export * from "./studio/review-service.js";

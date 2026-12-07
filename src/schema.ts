@@ -135,12 +135,24 @@ export interface SessionProjectInfo {
   constraints: string[];
 }
 
+export interface SessionDraftSpec {
+  id: string;
+  label: string;
+  /** Project-relative path to an HTML file or static bundle directory */
+  path: string;
+  /** Optional candidate ID associated with this draft */
+  candidateId?: string;
+  /** Optional entry HTML relative path when `path` points to a directory */
+  entryPoint?: string;
+}
+
 export interface SessionSpec {
   version: 1;
   round: number;
   project: SessionProjectInfo;
   realContent: RealServiceContent;
   candidates: CandidateDirection[];
+  drafts?: SessionDraftSpec[];
 }
 
 export interface FeedbackSpec {
@@ -735,6 +747,67 @@ function validateCandidate(
   }
 }
 
+const DRAFT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+function validateRelativeSafePath(
+  val: unknown,
+  fieldPath: string,
+  errors: string[],
+): void {
+  if (typeof val !== "string" || val.trim().length === 0) {
+    errors.push(`${fieldPath} must be a non-empty string`);
+    return;
+  }
+  if (val.includes("\0")) {
+    errors.push(`${fieldPath} must not contain null bytes`);
+    return;
+  }
+  if (val.startsWith("/") || val.startsWith("\\") || /^[a-zA-Z]:/.test(val)) {
+    errors.push(`${fieldPath} must be a project-relative path`);
+    return;
+  }
+  const segments = val.split(/[\\/]/);
+  if (segments.some((seg) => seg === "..")) {
+    errors.push(`${fieldPath} must not escape project directory with '..'`);
+  }
+}
+
+function validateSessionDrafts(
+  val: unknown,
+  errors: string[],
+): void {
+  if (!Array.isArray(val)) {
+    errors.push("drafts must be an array");
+    return;
+  }
+  if (val.length > 16) {
+    errors.push("drafts must contain at most 16 items");
+  }
+  const seenIds = new Set<string>();
+  val.forEach((d, idx) => {
+    const p = `drafts[${idx}]`;
+    if (!isRecord(d)) {
+      errors.push(`${p} must be an object`);
+      return;
+    }
+    if (typeof d.id !== "string" || !DRAFT_ID_RE.test(d.id)) {
+      errors.push(`${p}.id must match ${DRAFT_ID_RE.source}`);
+    } else if (seenIds.has(d.id)) {
+      errors.push(`${p}.id "${d.id}" is duplicated`);
+    } else {
+      seenIds.add(d.id);
+    }
+    checkNonEmptyString(d.label, `${p}.label`, errors);
+    validateRelativeSafePath(d.path, `${p}.path`, errors);
+    if (d.candidateId !== undefined) {
+      checkNonEmptyString(d.candidateId, `${p}.candidateId`, errors);
+    }
+    if (d.entryPoint !== undefined) {
+      validateRelativeSafePath(d.entryPoint, `${p}.entryPoint`, errors);
+    }
+  });
+}
+
 export function validateSessionSpec(raw: unknown): ValidationResult<SessionSpec> {
   const errors: string[] = [];
   if (!isRecord(raw)) {
@@ -762,6 +835,10 @@ export function validateSessionSpec(raw: unknown): ValidationResult<SessionSpec>
         seenIds.add(c.id);
       }
     });
+  }
+
+  if (raw.drafts !== undefined) {
+    validateSessionDrafts(raw.drafts, errors);
   }
 
   if (errors.length > 0) {

@@ -836,10 +836,165 @@ export function renderStudioHtml(): string {
       color: var(--studio-err);
     }
 
+    /* Draft prototype stage */
+    .view-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 12px;
+      background: var(--studio-surface);
+      border: 1px solid var(--studio-border);
+      border-radius: 6px;
+    }
+
+    .view-bar.visible {
+      display: flex;
+    }
+
+    .draft-stage {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .draft-stage.visible {
+      display: flex;
+    }
+
+    .draft-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 9px 12px;
+      background: var(--studio-subtle);
+      border-bottom: 1px solid var(--studio-border);
+    }
+
+    .draft-toolbar-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .draft-open-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--studio-accent);
+      text-decoration: none;
+      padding: 5px 9px;
+      border: 1px solid var(--studio-border-strong);
+      border-radius: 4px;
+      background: var(--studio-surface);
+      white-space: nowrap;
+    }
+
+    .draft-open-link:hover {
+      border-color: var(--studio-accent);
+    }
+
+    .draft-viewport-shell {
+      background: var(--studio-subtle);
+      padding: 12px;
+      overflow-x: auto;
+      display: flex;
+      justify-content: center;
+    }
+
+    .draft-viewport-shell.preset-full {
+      padding: 0;
+    }
+
+    .draft-iframe {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: min(76vh, 840px);
+      border: 0;
+      background: #FFFFFF;
+      transition: width 160ms ease;
+    }
+
+    .draft-viewport-shell:not(.preset-full) .draft-iframe {
+      border: 1px solid var(--studio-border-strong);
+      border-radius: 8px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+    }
+
     @media (max-width: 1120px) {
       .workbench { grid-template-columns: 1fr; }
       .inspector { border-left: 0; border-top: 1px solid var(--studio-border); }
       .specimen-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 960px) {
+      html, body {
+        overflow-x: clip;
+      }
+      .topbar {
+        height: auto;
+        min-height: 52px;
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .brand-group {
+        flex-wrap: wrap;
+        gap: 8px;
+        flex: 1 1 280px;
+      }
+      .topbar-controls {
+        width: 100%;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      .stage {
+        padding: 14px;
+      }
+      .inspector {
+        padding: 16px 14px 28px;
+      }
+      .seg-btn, .toggle-btn, .choice-chip, .reject-chip, .draft-open-link {
+        min-height: 40px;
+        display: inline-flex;
+        align-items: center;
+      }
+      .btn-primary, .btn-secondary {
+        min-height: 44px;
+      }
+      input[type="range"] {
+        min-height: 36px;
+      }
+      .draft-viewport-shell {
+        padding: 8px;
+      }
+      .draft-iframe {
+        height: min(70vh, 720px);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .candidate-grid,
+      .compare-strip,
+      .lw-metrics,
+      .lw-states,
+      .apple-body {
+        grid-template-columns: 1fr;
+      }
+      .apple-sidebar {
+        border-right: 0;
+        border-bottom: 1px solid var(--p-border);
+        flex-direction: row;
+        flex-wrap: wrap;
+      }
     }
   </style>
 </head>
@@ -850,6 +1005,7 @@ export function renderStudioHtml(): string {
       <span class="project-title" id="projectTitle">Loading session...</span>
       <span class="meta-pill" id="roundPill">Round 1</span>
       <span class="meta-pill" id="platformsPill">WEB</span>
+      <span class="meta-pill" id="reviewTransportPill" style="display:none"></span>
     </div>
     <div class="topbar-controls">
       <div class="seg-group" role="group" aria-label="Color Mode">
@@ -862,6 +1018,39 @@ export function renderStudioHtml(): string {
 
   <main class="workbench">
     <section class="stage">
+      <div class="view-bar" id="viewBar">
+        <div class="seg-group" role="tablist" aria-label="Studio View Mode">
+          <button class="seg-btn active" id="viewDraftBtn" type="button" data-view-mode="draft">인터랙티브 시안 (Draft Prototype)</button>
+          <button class="seg-btn" id="viewSpecimenBtn" type="button" data-view-mode="specimen">토큰 · 다이얼 프리뷰 (Token Specimen)</button>
+          <button class="seg-btn" id="viewBothBtn" type="button" data-view-mode="both">함께 보기 (Both)</button>
+        </div>
+        <span class="section-sub" id="draftMetaSub"></span>
+      </div>
+
+      <div class="draft-stage" id="draftStage">
+        <div class="section-head">
+          <span class="section-label">인터랙티브 시안 프로토타입 (Live Draft Prototype)</span>
+          <span class="section-sub" id="activeDraftPath"></span>
+        </div>
+        <div class="specimen-frame">
+          <div class="draft-toolbar">
+            <div class="draft-toolbar-group" id="draftSelectorGroup"></div>
+            <div class="draft-toolbar-group">
+              <div class="seg-group" role="group" aria-label="Draft Viewport Width" id="draftWidthGroup">
+                <button class="seg-btn active" type="button" data-draft-width="100%">100%</button>
+                <button class="seg-btn" type="button" data-draft-width="1120px">iPad 가로</button>
+                <button class="seg-btn" type="button" data-draft-width="820px">iPad 세로</button>
+                <button class="seg-btn" type="button" data-draft-width="390px">모바일 390px</button>
+              </div>
+              <a class="draft-open-link" id="draftOpenFullLink" href="#" target="_blank" rel="noopener">전체 화면으로 열기 ↗</a>
+            </div>
+          </div>
+          <div class="draft-viewport-shell preset-full" id="draftViewportShell">
+            <iframe class="draft-iframe" id="draftFrame" title="Interactive Design Draft" loading="eager"></iframe>
+          </div>
+        </div>
+      </div>
+
       <div>
         <div class="section-head">
           <span class="section-label">1. 방향 후보 비교 (Contrasting Directions)</span>
@@ -870,7 +1059,7 @@ export function renderStudioHtml(): string {
         <div class="candidate-grid" id="candidateGrid"></div>
       </div>
 
-      <div>
+      <div id="specimenSection">
         <div class="section-head">
           <span class="section-label">2. 실제 서비스 문구 기반 라이브 프리뷰 (Real-Content Specimen)</span>
           <span class="section-sub" id="activeDirectionMeta"></span>
@@ -910,7 +1099,7 @@ export function renderStudioHtml(): string {
         </div>
       </div>
 
-      <div>
+      <div id="compareSection">
         <div class="section-head">
           <span class="section-label">3. 전체 후보 나란히 비교 (At-a-Glance Comparison)</span>
           <span class="section-sub">클릭하면 해당 후보로 즉시 전환됩니다</span>
@@ -1021,6 +1210,12 @@ export function renderStudioHtml(): string {
 
     let state = {
       session: null,
+      drafts: [],
+      activeDraftId: null,
+      viewMode: "specimen",
+      draftWidth: "100%",
+      reviewToken: null,
+      reviewStatus: null,
       selectedId: null,
       colorMode: "light",
       reduceMotion: false,
@@ -1030,6 +1225,106 @@ export function renderStudioHtml(): string {
       notes: "",
       orbit: { yaw: 0.62, pitch: 0.44, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 }
     };
+
+    function apiFetch(url, init) {
+      const opts = { ...(init || {}), credentials: "same-origin" };
+      const headers = new Headers(opts.headers || {});
+      if (state.reviewToken) {
+        headers.set("X-Review-Token", state.reviewToken);
+      }
+      opts.headers = headers;
+      return fetch(url, opts);
+    }
+
+    function applySelectedCandidate(next) {
+      if (!next) return;
+      state.selectedId = next.id;
+      state.dials = { ...next.defaultDials };
+      if (next.default3D) state.dials3D = { ...next.default3D };
+      const linkedDraft = state.drafts.find((d) => d.candidateId === next.id);
+      if (linkedDraft) {
+        state.activeDraftId = linkedDraft.id;
+      }
+    }
+
+    function renderDraftStage() {
+      const hasDrafts = state.drafts.length > 0;
+      const viewBar = document.getElementById("viewBar");
+      const draftStage = document.getElementById("draftStage");
+      const specimenSection = document.getElementById("specimenSection");
+      const compareSection = document.getElementById("compareSection");
+
+      viewBar.classList.toggle("visible", hasDrafts);
+
+      if (!hasDrafts) {
+        draftStage.classList.remove("visible");
+        specimenSection.style.display = "block";
+        compareSection.style.display = "block";
+        return;
+      }
+
+      const showDraft = state.viewMode === "draft" || state.viewMode === "both";
+      const showSpecimen = state.viewMode === "specimen" || state.viewMode === "both";
+
+      draftStage.classList.toggle("visible", showDraft);
+      specimenSection.style.display = showSpecimen ? "block" : "none";
+      compareSection.style.display = showSpecimen ? "block" : "none";
+
+      document.querySelectorAll("[data-view-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.viewMode === state.viewMode);
+      });
+
+      const activeDraft = state.drafts.find((d) => d.id === state.activeDraftId) || state.drafts[0];
+      state.activeDraftId = activeDraft.id;
+
+      document.getElementById("draftMetaSub").textContent =
+        state.drafts.length + "개 시안 마운트됨";
+      document.getElementById("activeDraftPath").textContent =
+        activeDraft.label + " · " + activeDraft.relativePath;
+
+      const selectorGroup = document.getElementById("draftSelectorGroup");
+      if (state.drafts.length > 1) {
+        selectorGroup.innerHTML = state.drafts.map((d) =>
+          '<button type="button" class="choice-chip' + (d.id === activeDraft.id ? " active" : "") + '" data-draft-id="' + esc(d.id) + '">' + esc(d.label) + '</button>'
+        ).join("");
+        selectorGroup.querySelectorAll("[data-draft-id]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const picked = state.drafts.find((d) => d.id === btn.dataset.draftId);
+            if (!picked) return;
+            state.activeDraftId = picked.id;
+            if (picked.candidateId && state.session) {
+              const cand = state.session.candidates.find((c) => c.id === picked.candidateId);
+              if (cand) {
+                state.selectedId = cand.id;
+                state.dials = { ...cand.defaultDials };
+                if (cand.default3D) state.dials3D = { ...cand.default3D };
+              }
+            }
+            renderAll();
+          });
+        });
+      } else {
+        selectorGroup.innerHTML = '<span class="meta-pill">' + esc(activeDraft.label) + '</span>';
+      }
+
+      document.querySelectorAll("[data-draft-width]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.draftWidth === state.draftWidth);
+      });
+
+      const shell = document.getElementById("draftViewportShell");
+      shell.classList.toggle("preset-full", state.draftWidth === "100%");
+
+      const frame = document.getElementById("draftFrame");
+      frame.style.width = state.draftWidth;
+      const desiredSrc = activeDraft.url + (state.reviewToken ? "?t=" + encodeURIComponent(state.reviewToken) : "");
+      if (frame.dataset.loadedDraftUrl !== desiredSrc) {
+        frame.dataset.loadedDraftUrl = desiredSrc;
+        frame.src = desiredSrc;
+      }
+
+      const openLink = document.getElementById("draftOpenFullLink");
+      openLink.href = desiredSrc;
+    }
 
     function esc(str) {
       return String(str ?? "")
@@ -1396,8 +1691,16 @@ export function renderStudioHtml(): string {
       document.getElementById("projectTitle").textContent = session.project.name;
       document.getElementById("roundPill").textContent = "Round " + session.round;
       document.getElementById("platformsPill").textContent = session.project.platforms.map((p) => p.toUpperCase()).join(" · ");
+      const transportPill = document.getElementById("reviewTransportPill");
+      if (state.reviewStatus && state.reviewStatus.transport && state.reviewStatus.transport !== "local") {
+        transportPill.style.display = "inline-block";
+        transportPill.textContent = state.reviewStatus.transport.toUpperCase();
+      } else {
+        transportPill.style.display = "none";
+      }
       document.getElementById("projectOneLiner").textContent = session.project.oneLiner;
       document.getElementById("activeDirectionMeta").textContent = cand.name + " · " + cand.referenceMetaphor;
+      renderDraftStage();
 
       // 1. Candidate selector cards
       const candGrid = document.getElementById("candidateGrid");
@@ -1422,9 +1725,7 @@ export function renderStudioHtml(): string {
         btn.addEventListener("click", () => {
           const next = session.candidates.find((c) => c.id === btn.dataset.candId);
           if (!next) return;
-          state.selectedId = next.id;
-          state.dials = { ...next.defaultDials };
-          if (next.default3D) state.dials3D = { ...next.default3D };
+          applySelectedCandidate(next);
           renderAll();
         });
       });
@@ -1544,9 +1845,7 @@ export function renderStudioHtml(): string {
         el.addEventListener("click", () => {
           const next = session.candidates.find((c) => c.id === el.dataset.miniId);
           if (!next) return;
-          state.selectedId = next.id;
-          state.dials = { ...next.defaultDials };
-          if (next.default3D) state.dials3D = { ...next.default3D };
+          applySelectedCandidate(next);
           renderAll();
         });
       });
@@ -1625,11 +1924,15 @@ export function renderStudioHtml(): string {
         notes: document.getElementById("notesBox").value || ""
       };
       try {
-        const res = await fetch(endpoint, {
+        const res = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
+        if (res.status === 401) {
+          showStatus(false, "인증 오류 (401): 유효한 원격 검토 링크(?t=...)로 다시 열어 주세요.");
+          return;
+        }
         const data = await res.json();
         if (!res.ok) {
           showStatus(false, "오류: " + (data.error || res.statusText));
@@ -1646,6 +1949,18 @@ export function renderStudioHtml(): string {
     }
 
     function wireInteractions() {
+      document.querySelectorAll("[data-view-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.viewMode = btn.dataset.viewMode;
+          renderAll();
+        });
+      });
+      document.querySelectorAll("[data-draft-width]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.draftWidth = btn.dataset.draftWidth;
+          renderDraftStage();
+        });
+      });
       document.getElementById("modeLightBtn").addEventListener("click", () => {
         state.colorMode = "light";
         document.getElementById("modeLightBtn").classList.add("active");
@@ -1700,14 +2015,34 @@ export function renderStudioHtml(): string {
     }
 
     async function boot() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const tokenParam = urlParams.get("t");
+      if (tokenParam) {
+        state.reviewToken = tokenParam;
+        urlParams.delete("t");
+        const remaining = urlParams.toString();
+        const cleanUrl = window.location.pathname + (remaining ? "?" + remaining : "") + window.location.hash;
+        window.history.replaceState({}, "", cleanUrl);
+      }
+
       wireInteractions();
-      const res = await fetch("/api/session");
+      const res = await apiFetch("/api/session");
+      if (res.status === 401) {
+        showStatus(false, "인증 오류 (401): 유효한 원격 검토 링크(?t=...)로 다시 열어 주세요.");
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         showStatus(false, "세션 로드 실패: " + (data.error || res.statusText));
         return;
       }
       state.session = data.session;
+      state.drafts = Array.isArray(data.drafts) ? data.drafts : [];
+      state.reviewStatus = data.reviewStatus || null;
+      if (state.drafts.length > 0) {
+        state.viewMode = "draft";
+        state.activeDraftId = state.drafts[0].id;
+      }
       const initial = data.feedback?.selectedCandidateId || data.session.candidates[0].id;
       const cand = data.session.candidates.find((c) => c.id === initial) || data.session.candidates[0];
       state.selectedId = cand.id;

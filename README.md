@@ -53,10 +53,10 @@ See [SKILL.md](skills/design-workbench/SKILL.md) for the full facilitator protoc
    The agent inspects the existing repository first, then asks 4–5 everyday questions (30-second user goal, target platforms, physical object/room metaphor, real copy including long strings, empty states, and error states, plus hard dislikes). See [plain-language-interview.md](skills/design-workbench/references/plain-language-interview.md) for everyday phrase-to-token mappings.
 2. **Phase 2 — 2–3 Contrasting Real-Content Candidates**  
    The agent authors `.design-env/session.json` populated exclusively with real service copy (never Lorem Ipsum). It avoids defaulting to 1st-wave purple/indigo SaaS gradients (`#6366F1`/`#8B5CF6`) or 2nd-wave warm-cream (`#F4F1EA`) + terracotta (`#D97757`) clichés. When `platforms` includes `"3d"`, candidates strictly follow [3d-design-contract.md](skills/design-workbench/references/3d-design-contract.md).
-3. **Phase 3 — Interactive Local Studio Co-Design**  
-   Launch `design-workbench studio --project <dir>` (bound to `127.0.0.1`) to compare the live Web specimen, Apple macOS schematic, and interactive drag-orbit 3D stage side by side while adjusting 2D/3D dials, tagging rejected patterns, and leaving plain notes:
-   - Click **"수정 요청 저장 (다음 라운드)"** (*Save Revision Request (Next Round)*) to write `.design-env/feedback.json` for another refinement pass.
-   - Click **"이 방향으로 디자인 환경 확정 & 컴파일"** (*Lock & Compile Design Environment*) to write `.design-env/decisions.json` and compile the environment.
+3. **Phase 3 — Interactive Local or Remote Studio Co-Design**  
+   Launch `design-workbench studio --project <dir>` (bound to `127.0.0.1`) or `design-workbench review --project <dir> --draft <path> --remotedebug` (tokenized HTTPS `cloudflared` tunnel or LAN + RemoteDebug Review Inbox for iPad/iPhone review). Compare any mounted Draft Prototype alongside the live Web specimen, Apple macOS schematic, and interactive drag-orbit 3D stage while adjusting 2D/3D dials, tagging rejected patterns, and leaving plain notes:
+   - Click **"수정 요청 저장 (다음 라운드)"** (*Save Revision Request (Next Round)*) — or submit `revise` in RemoteDebug — to write `.design-env/feedback.json` for another refinement pass.
+   - Click **"이 방향으로 디자인 환경 확정 & 컴파일"** (*Lock & Compile Design Environment*) — or submit `approve` in RemoteDebug — to write `.design-env/decisions.json` and compile the environment.
 4. **Phase 4 — Verification & Downstream Agent Handoff**  
    Verify zero drift and clean invariants with `design-workbench sync-check` and `design-workbench lint`. Downstream coding agents follow [environment-handoff.md](skills/design-workbench/references/environment-handoff.md), consuming only the compiled `.agents/skills/<slug>-design/SKILL.md` and `.design-env/generated/` tokens.
 
@@ -66,11 +66,18 @@ See [SKILL.md](skills/design-workbench/SKILL.md) for the full facilitator protoc
 
 ```sh
 design-workbench init [--project <dir>] [--example]
-design-workbench studio [--project <dir>] [--port <n>] [--no-open]
+design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport cloudflared|lan|local|auto] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench review [--project <dir>] [--draft <paths...>] [--transport cloudflared|lan|local|auto] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
 ```
+
+### Remote Design Draft Review (`review`)
+
+- **Draft mounting (`--draft` / `session.drafts`)**: Mounts project-local HTML prototypes or static bundle folders at `/drafts/<id>` inside a responsive Studio Draft tab (with iPad/mobile viewport presets and a full-screen link). Paths and symlinks escaping `--project` are rejected.
+- **Capability token auth**: Remote transports (`cloudflared`, `lan`, or `review`) require a 32-byte capability token (`?t=<token>` sets an `HttpOnly; SameSite=Lax` cookie and redirects to a clean URL; API calls also accept `Authorization: Bearer` or `X-Review-Token`).
+- **RemoteDebug bridge (`--remotedebug`)**: Submits the tokenized `review_url`, draft media, and candidate `option_groups` via `rd review`, and maps `approve` / `revise` / `hold` callbacks on local-only `POST /api/remotedebug-callback` directly to `.design-env/decisions.json` (+ compile) or `.design-env/feedback.json`.
 
 ### Compiled Design Environment
 

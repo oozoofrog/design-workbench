@@ -7,6 +7,11 @@ import { compileDesignEnvironment } from "./compiler/compile.js";
 import { lintProject } from "./lint/linter.js";
 import { checkDesignSync } from "./lint/sync-check.js";
 import type { SessionSpec } from "./schema.js";
+import {
+  type ReviewServiceHandle,
+  type ReviewTransportOption,
+  startReviewService,
+} from "./studio/review-service.js";
 import { startStudioServer } from "./studio/server.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,7 +22,8 @@ function printHelp(): void {
 
 Usage:
   design-workbench init [--project <dir>] [--example]
-  design-workbench studio [--project <dir>] [--port <n>] [--no-open]
+  design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport cloudflared|lan|local|auto] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+  design-workbench review [--project <dir>] [--draft <paths...>] [--transport cloudflared|lan|local|auto] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -209,19 +215,58 @@ function parseFlag(args: string[], flag: string): string | undefined {
   return args[idx + 1];
 }
 
-function parseMultiTargetFlag(args: string[]): string[] {
-  const targets: string[] = [];
+function parseMultiFlag(args: string[], flag: string): string[] {
+  const values: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--target") {
+    if (args[i] === flag) {
       let j = i + 1;
       while (j < args.length && !args[j]!.startsWith("--")) {
-        targets.push(args[j]!);
+        values.push(args[j]!);
         j++;
       }
       i = j - 1;
     }
   }
-  return targets;
+  return values;
+}
+
+function parsePortFlag(args: string[]): number {
+  const portArg = parseFlag(args, "--port");
+  const port = portArg !== undefined ? Number.parseInt(portArg, 10) : 0;
+  if (Number.isNaN(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid --port value: ${portArg}`);
+  }
+  return port;
+}
+
+function parseTtlFlag(args: string[]): number {
+  const ttlArg = parseFlag(args, "--ttl");
+  if (ttlArg === undefined) {
+    return 120;
+  }
+  const ttl = Number(ttlArg);
+  if (!Number.isFinite(ttl) || ttl <= 0) {
+    throw new Error(`Invalid --ttl value (expected positive minutes): ${ttlArg}`);
+  }
+  return ttl;
+}
+
+function parseTransportFlag(args: string[]): ReviewTransportOption {
+  const raw = parseFlag(args, "--transport");
+  if (raw === undefined) {
+    return "auto";
+  }
+  if (
+    raw === "auto" ||
+    raw === "cloudflared" ||
+    raw === "lan" ||
+    raw === "local"
+  ) {
+    return raw;
+  }
+  throw new Error(
+    `Invalid --transport "${raw}" (expected cloudflared|lan|local|auto)`,
+  );
 }
 
 function openBrowser(url: string): void {
@@ -234,6 +279,101 @@ function openBrowser(url: string): void {
   const cmdArgs = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   const child = spawn(cmd, cmdArgs, { detached: true, stdio: "ignore" });
   child.unref();
+}
+
+function formatReviewSummary(
+  projectDir: string,
+  handle: ReviewServiceHandle,
+): string {
+  const lines = [
+    `Design Workbench Review Service (${handle.transport})`,
+    `Project:    ${projectDir}`,
+    `Local URL:  ${handle.localUrl}`,
+    `Remote URL: ${handle.remoteUrl}`,
+    `Expires At: ${handle.expiresAt}`,
+  ];
+  if (handle.drafts.length > 0) {
+    lines.push(
+      `Mounted Drafts (${handle.drafts.length}):`,
+      ...handle.drafts.map(
+        (d) =>
+          `  - ${d.label} (${d.relativePath}) -> /drafts/${encodeURIComponent(d.id)}`,
+      ),
+    );
+  }
+  if (handle.remotedebug) {
+    lines.push(
+      `RemoteDebug Review ID: ${handle.remotedebug.reviewId}`,
+      `RemoteDebug Item ID:   ${handle.remotedebug.itemId}`,
+    );
+    if (handle.remotedebug.project) {
+      lines.push(`RemoteDebug Project:   ${handle.remotedebug.project}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+async function runReviewCommand(
+  args: string[],
+  projectDir: string,
+  shouldOpenDefault: boolean,
+): Promise<void> {
+  const port = parsePortFlag(args);
+  const ttlMinutes = parseTtlFlag(args);
+  const transport = parseTransportFlag(args);
+  const drafts = parseMultiFlag(args, "--draft");
+  const token = parseFlag(args, "--token");
+  const remotedebug = args.includes("--remotedebug");
+  const rdProject = parseFlag(args, "--rd-project");
+  const waitMode = args.includes("--wait");
+  const asJson = args.includes("--json");
+  const shouldOpen = shouldOpenDefault
+    ? !args.includes("--no-open") && !asJson && !waitMode
+    : args.includes("--open") && !args.includes("--no-open");
+
+  const handle = await startReviewService({
+    projectDir,
+    port,
+    ttlMinutes,
+    transport,
+    drafts,
+    token,
+    remotedebug,
+    rdProject,
+  });
+
+  const shutdown = async () => {
+    await handle.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+
+  if (shouldOpen) {
+    openBrowser(handle.remoteUrl);
+  }
+
+  if (waitMode) {
+    console.error(formatReviewSummary(projectDir, handle));
+    const outcome = await handle.waitForDecision();
+    await new Promise((r) => setTimeout(r, 150));
+    await handle.close();
+    const resultPayload = {
+      ...handle.toJsonPayload(),
+      ok: outcome.status !== "expired",
+      status: outcome.status,
+      outcome,
+    };
+    console.log(JSON.stringify(resultPayload, null, 2));
+    process.exit(outcome.status === "expired" ? 1 : 0);
+  }
+
+  if (asJson) {
+    console.log(JSON.stringify(handle.toJsonPayload(), null, 2));
+    return;
+  }
+
+  console.log(formatReviewSummary(projectDir, handle));
 }
 
 async function run(): Promise<void> {
@@ -277,17 +417,43 @@ async function run(): Promise<void> {
     return;
   }
 
-  if (command === "studio") {
-    const portArg = parseFlag(args, "--port");
-    const port = portArg !== undefined ? Number.parseInt(portArg, 10) : 0;
-    if (Number.isNaN(port) || port < 0 || port > 65535) {
-      throw new Error(`Invalid --port value: ${portArg}`);
-    }
-    const noOpen = args.includes("--no-open");
+  if (command === "review") {
+    await runReviewCommand(args, projectDir, false);
+    return;
+  }
 
-    const handle = await startStudioServer({ projectDir, port, host: "127.0.0.1" });
+  if (command === "studio") {
+    const useRemoteReview =
+      args.includes("--remote") ||
+      args.includes("--transport") ||
+      args.includes("--remotedebug") ||
+      args.includes("--wait") ||
+      args.includes("--json") ||
+      args.includes("--ttl") ||
+      args.includes("--token");
+
+    if (useRemoteReview) {
+      await runReviewCommand(args, projectDir, true);
+      return;
+    }
+
+    const port = parsePortFlag(args);
+    const noOpen = args.includes("--no-open");
+    const drafts = parseMultiFlag(args, "--draft");
+
+    const handle = await startStudioServer({
+      projectDir,
+      port,
+      host: "127.0.0.1",
+      drafts,
+    });
     console.log(`Design Workbench Studio listening at ${handle.url}`);
     console.log(`Project: ${projectDir}`);
+    if (handle.drafts.length > 0) {
+      console.log(
+        `Mounted Drafts: ${handle.drafts.map((d) => `${d.label} (${d.relativePath})`).join(", ")}`,
+      );
+    }
     if (!noOpen) {
       openBrowser(handle.url);
     }
@@ -296,8 +462,8 @@ async function run(): Promise<void> {
       await handle.close();
       process.exit(0);
     };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
     return;
   }
 
@@ -327,7 +493,7 @@ async function run(): Promise<void> {
   }
 
   if (command === "lint") {
-    const targets = parseMultiTargetFlag(args);
+    const targets = parseMultiFlag(args, "--target");
     const asJson = args.includes("--json");
     const strictAdvisory = args.includes("--strict-advisory");
 

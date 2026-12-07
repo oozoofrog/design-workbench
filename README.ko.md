@@ -45,10 +45,10 @@ node dist/cli.js studio --project /tmp/my-synth-app
    에이전트가 기존 코드베이스를 먼저 확인한 뒤, 디자인 전문 용어 없이 4–5가지 질문(30초 목표, 대상 플랫폼, 닮고 싶은 사물/공간, 실제 문구·긴 문자열·빈 상태·오류 상태)으로 요구사항을 정리합니다. 일상 표현과 토큰 축의 매핑은 [plain-language-interview.md](skills/design-workbench/references/plain-language-interview.md)를 따릅니다.
 2. **Phase 2 — 실제 문구 기반 2–3개 대조 후보 생성**  
    Lorem Ipsum 없이 실제 서비스 문구로 `.design-env/session.json`을 작성합니다. 1세대 보라 SaaS 그라데이션(`#6366F1`/`#8B5CF6`)이나 2세대 베이지(`#F4F1EA`)+테라코타(`#D97757`) 클리셰를 기본값으로 쓰지 않으며, `3d` 플랫폼이 포함되면 [3d-design-contract.md](skills/design-workbench/references/3d-design-contract.md) 계약을 준수합니다.
-3. **Phase 3 — 로컬 스튜디오에서 실시간 비교·조율**  
-   `design-workbench studio --project <dir>`로 로컬 UI를 열어 Web 프리뷰, Apple macOS 스키매틱, 마우스 드래그 오비트가 가능한 3D 뷰포트를 동시에 보며 2D/3D 다이얼을 조율합니다.
-   - 추가 라운드가 필요하면 **"수정 요청 저장 (다음 라운드)"** → `.design-env/feedback.json`
-   - 확정할 준비가 되면 **"이 방향으로 디자인 환경 확정 & 컴파일"** → `.design-env/decisions.json` + 전체 컴파일
+3. **Phase 3 — 로컬 또는 원격 스튜디오에서 실시간 비교·조율**  
+   `design-workbench studio --project <dir>`로 로컬 UI를 열거나, iPad/iPhone 등에서 원격 검토가 필요할 때 `design-workbench review --project <dir> --draft <path> --remotedebug`를 실행합니다. 마운트된 인터랙티브 시안 탭과 Web 프리뷰, Apple macOS 스키매틱, 3D 뷰포트를 동시에 보며 2D/3D 다이얼을 조율합니다.
+   - 추가 라운드가 필요하면 **"수정 요청 저장 (다음 라운드)"** (또는 RemoteDebug `revise`) → `.design-env/feedback.json`
+   - 확정할 준비가 되면 **"이 방향으로 디자인 환경 확정 & 컴파일"** (또는 RemoteDebug `approve`) → `.design-env/decisions.json` + 전체 컴파일
 4. **Phase 4 — 검증 및 후속 에이전트 핸드오프**  
    `design-workbench sync-check`와 `design-workbench lint`로 드리프트와 하드 불변 조건을 검증합니다. 이후 기능 구현 에이전트는 [environment-handoff.md](skills/design-workbench/references/environment-handoff.md)에 따라 생성된 `.agents/skills/<slug>-design/SKILL.md`와 `.design-env/generated/` 토큰만 소비합니다.
 
@@ -58,11 +58,18 @@ node dist/cli.js studio --project /tmp/my-synth-app
 
 ```sh
 design-workbench init [--project <dir>] [--example]
-design-workbench studio [--project <dir>] [--port <n>] [--no-open]
+design-workbench studio [--project <dir>] [--port <n>] [--no-open] [--draft <paths...>] [--remote] [--transport cloudflared|lan|local|auto] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench review [--project <dir>] [--draft <paths...>] [--transport cloudflared|lan|local|auto] [--port <n>] [--ttl <minutes>] [--token <token>] [--remotedebug] [--rd-project <name|path>] [--wait] [--json] [--open]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
 ```
+
+### 원격 디자인 시안 검토 서비스 (`review`)
+
+- **시안 마운트 (`--draft` / `session.drafts`)**: 프로젝트 내부의 HTML 시안 또는 정적 번들 폴더를 `/drafts/<id>`에 마운트해 스튜디오 상단 시안 탭(iPad/모바일 폭 프리셋 및 전체 화면 열기 포함)에서 즉시 탐색할 수 있습니다. 프로젝트 외부 경로·심볼릭 링크 탈출은 차단됩니다.
+- **토큰 인증**: 원격 전송(`cloudflared`, `lan`, `review`)은 32바이트 랜덤 토큰을 요구하며, 초기 `?t=<token>` 접속 시 `HttpOnly; SameSite=Lax` 쿠키를 설정한 뒤 토큰이 제거된 URL로 리다이렉트합니다.
+- **RemoteDebug 검토함 연동 (`--remotedebug`)**: 원격 `review_url`, 시안 미디어, 후보 선택 그룹을 RemoteDebug 검토함에 전달하고 로컬 전용 `POST /api/remotedebug-callback`으로 `approve` / `revise` / `hold` 결정을 받아 자동 반영합니다.
 
 ### 컴파일 산출물 (Compiled Design Environment)
 

@@ -1,0 +1,641 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { type SessionSpec, validateSessionSpec } from "../schema.js";
+import { resolveMountedDrafts } from "../studio/drafts.js";
+import { truncateUtf8Bytes } from "../studio/remotedebug.js";
+import {
+  extractCloudflaredUrl,
+  startReviewService,
+} from "../studio/review-service.js";
+import { startStudioServer } from "../studio/server.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const cliBin = path.resolve(__dirname, "..", "cli.js");
+
+function initTempProject(prefix = "dw-review-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const initRun = spawnSync(
+    process.execPath,
+    [cliBin, "init", "--project", dir, "--example"],
+    { encoding: "utf8" },
+  );
+  assert.equal(initRun.status, 0, initRun.stderr);
+  return dir;
+}
+
+test("schema + drafts: validates session.drafts and blocks path/symlink escapes", () => {
+  const dir = initTempProject("dw-draft-sandbox-");
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-outside-"));
+
+  try {
+    const sessionPath = path.join(dir, ".design-env", "session.json");
+    const session = JSON.parse(
+      fs.readFileSync(sessionPath, "utf8"),
+    ) as SessionSpec;
+
+    const draftFile = path.join(dir, "docs", "design", "ipad-draft.html");
+    fs.mkdirSync(path.dirname(draftFile), { recursive: true });
+    fs.writeFileSync(draftFile, "<!doctype html><h1>Draft</h1>", "utf8");
+
+    const validSession: SessionSpec = {
+      ...session,
+      drafts: [
+        {
+          id: "ipad-draft",
+          label: "iPad Draft",
+          path: "docs/design/ipad-draft.html",
+          candidateId: session.candidates[0]!.id,
+        },
+      ],
+    };
+    assert.equal(validateSessionSpec(validSession).ok, true);
+
+    const escapingSession = structuredClone(validSession);
+    escapingSession.drafts![0]!.path = "../secret.html";
+    assert.equal(validateSessionSpec(escapingSession).ok, false);
+
+    const absSession = structuredClone(validSession);
+    absSession.drafts![0]!.path = "/etc/passwd";
+    assert.equal(validateSessionSpec(absSession).ok, false);
+
+    // Outside CLI path fails upfront
+    const outsideFile = path.join(outsideDir, "secret.html");
+    fs.writeFileSync(outsideFile, "<h1>Secret</h1>", "utf8");
+    assert.throws(
+      () => resolveMountedDrafts(dir, undefined, [outsideFile]),
+      /escapes project directory/i,
+    );
+
+    // Symlink pointing outside projectDir fails upfront
+    const symlinkPath = path.join(dir, "docs", "design", "escape-link.html");
+    fs.symlinkSync(outsideFile, symlinkPath);
+    assert.throws(
+      () =>
+        resolveMountedDrafts(dir, undefined, ["docs/design/escape-link.html"]),
+      /escapes project directory/i,
+    );
+
+    // Valid label=path syntax and directory bundle mounting
+    const bundleDir = path.join(dir, "docs", "bundle");
+    fs.mkdirSync(bundleDir, { recursive: true });
+    fs.writeFileSync(path.join(bundleDir, "index.html"), "<h1>Bundle</h1>", "utf8");
+    fs.writeFileSync(path.join(bundleDir, "app.js"), "console.log(1);", "utf8");
+
+    const mounted = resolveMountedDrafts(dir, validSession.drafts, [
+      "Interactive Bundle=docs/bundle",
+    ]);
+    assert.equal(mounted.length, 2);
+    assert.equal(mounted[0]!.id, "ipad-draft");
+    assert.equal(mounted[1]!.label, "Interactive Bundle");
+    assert.equal(mounted[1]!.isDirectory, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test("review server: enforces token auth, cookie redirect, security headers, and draft sandboxing", async () => {
+  const dir = initTempProject("dw-auth-");
+  const draftDir = path.join(dir, "docs", "design");
+  fs.mkdirSync(draftDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(draftDir, "ipad-design-draft.html"),
+    "<!doctype html><html><body><h1>Ribbonpage Draft</h1></body></html>",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(dir, "secret.txt"),
+    "MUST_NOT_LEAK_VIA_DRAFT_SUBPATH",
+    "utf8",
+  );
+
+  const bundleDir = path.join(dir, "docs", "proto");
+  fs.mkdirSync(bundleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(bundleDir, "index.html"),
+    "<!doctype html><script src='./app.js'></script>",
+    "utf8",
+  );
+  fs.writeFileSync(path.join(bundleDir, "app.js"), "window.__OK = true;", "utf8");
+
+  const handle = await startStudioServer({
+    projectDir: dir,
+    port: 0,
+    host: "127.0.0.1",
+    requireAuth: true,
+    drafts: [
+      "iPad Prototype=docs/design/ipad-design-draft.html",
+      "docs/proto",
+    ],
+  });
+
+  try {
+    assert.equal(handle.authEnabled, true);
+    assert.ok(handle.authToken && handle.authToken.length >= 32);
+
+    // 1. Unauthorized requests return 401 + no-store headers
+    const unauthPage = await fetch(`${handle.url}/`);
+    assert.equal(unauthPage.status, 401);
+    assert.equal(unauthPage.headers.get("cache-control"), "no-store");
+    assert.equal(unauthPage.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(unauthPage.headers.get("referrer-policy"), "no-referrer");
+
+    const unauthApi = await fetch(`${handle.url}/api/session`);
+    assert.equal(unauthApi.status, 401);
+
+    const unauthDraft = await fetch(`${handle.url}/drafts/ipad-design-draft`);
+    assert.equal(unauthDraft.status, 401);
+
+    // 2. Initial ?t=<token> issues HttpOnly cookie and strips t from Location
+    const loginRes = await fetch(
+      `${handle.url}/?t=${encodeURIComponent(handle.authToken!)}&keep=1`,
+      {
+        redirect: "manual",
+        headers: { "X-Forwarded-Proto": "https" },
+      },
+    );
+    assert.equal(loginRes.status, 302);
+    assert.equal(loginRes.headers.get("location"), "/?keep=1");
+    const setCookie = loginRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes("dw_review_token="));
+    assert.ok(setCookie.includes("HttpOnly"));
+    assert.ok(setCookie.includes("SameSite=Lax"));
+    assert.ok(setCookie.includes("Secure"));
+
+    const cookiePair = setCookie.split(";")[0]!;
+
+    // 3. Authenticated via Cookie works for UI, API, and mounted drafts
+    const studioRes = await fetch(`${handle.url}/`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(studioRes.status, 200);
+    const studioHtml = await studioRes.text();
+    assert.ok(studioHtml.includes('id="draftFrame"'));
+    assert.ok(studioHtml.includes('id="viewDraftBtn"'));
+    assert.ok(studioHtml.includes('id="draftOpenFullLink"'));
+    assert.ok(studioHtml.includes("@media (max-width: 960px)"));
+
+    const sessRes = await fetch(`${handle.url}/api/session`, {
+      headers: { Authorization: `Bearer ${handle.authToken!}` },
+    });
+    assert.equal(sessRes.status, 200);
+    const sessJson = (await sessRes.json()) as {
+      drafts: Array<{ id: string; label: string; url: string }>;
+    };
+    assert.equal(sessJson.drafts.length, 2);
+    assert.equal(sessJson.drafts[0]!.label, "iPad Prototype");
+
+    const draftRes = await fetch(`${handle.url}${sessJson.drafts[0]!.url}`, {
+      headers: { "X-Review-Token": handle.authToken! },
+    });
+    assert.equal(draftRes.status, 200);
+    assert.ok((await draftRes.text()).includes("Ribbonpage Draft"));
+
+    // Directory bundle redirects /drafts/proto -> /drafts/proto/ and serves relative asset
+    const dirRedirect = await fetch(`${handle.url}/drafts/proto`, {
+      redirect: "manual",
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(dirRedirect.status, 302);
+    assert.equal(dirRedirect.headers.get("location"), "/drafts/proto/");
+
+    const assetRes = await fetch(`${handle.url}/drafts/proto/app.js`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(assetRes.status, 200);
+    assert.ok((await assetRes.text()).includes("window.__OK = true"));
+
+    // 4. Traversal / escaping paths blocked with 403/404
+    const trav1 = await fetch(`${handle.url}/drafts/..%2fsecret.txt`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(trav1.status, 403);
+
+    const trav2 = await fetch(`${handle.url}/drafts/proto/%2e%2e%2f%2e%2e%2fsecret.txt`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(trav2.status, 403);
+
+    const travNormalized = await fetch(`${handle.url}/drafts/proto/../../secret.txt`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(travNormalized.status, 404);
+
+    const rawTravStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: handle.port,
+          path: "/drafts/proto/../../secret.txt",
+          method: "GET",
+          headers: { Cookie: cookiePair },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(rawTravStatus, 403);
+
+    const trav3 = await fetch(
+      `${handle.url}/drafts/ipad-design-draft/sibling.html`,
+      { headers: { Cookie: cookiePair } },
+    );
+    assert.equal(trav3.status, 404);
+  } finally {
+    await handle.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cloudflared parser + mocked cloudflared tunnel lifecycle", async () => {
+  assert.equal(
+    extractCloudflaredUrl(
+      "2026-12-07T04:00:00Z INF +  https://calm-tide-42.trycloudflare.com  |",
+    ),
+    "https://calm-tide-42.trycloudflare.com",
+  );
+  assert.equal(extractCloudflaredUrl("no url here"), null);
+
+  const dir = initTempProject("dw-cf-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-cf-"));
+  const pidFile = path.join(mockBinDir, "cf.pid");
+  const mockCf = path.join(mockBinDir, "cloudflared");
+
+  fs.writeFileSync(
+    mockCf,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.stderr.write("INF Requesting new quick Tunnel...\\n");
+setTimeout(() => {
+  process.stderr.write("INF +  https://ribbon-test-99.trycloudflare.com  |\\n");
+}, 40);
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+' "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  let service: Awaited<ReturnType<typeof startReviewService>> | null = null;
+  try {
+    service = await startReviewService({
+      projectDir: dir,
+      transport: "cloudflared",
+      cloudflaredBin: mockCf,
+      tunnelTimeoutMs: 5000,
+    });
+
+    assert.equal(service.transport, "cloudflared");
+    assert.ok(
+      service.remoteUrl.startsWith(
+        "https://ribbon-test-99.trycloudflare.com/?t=",
+      ),
+    );
+    assert.ok(fs.existsSync(pidFile));
+    const cfPid = Number.parseInt(fs.readFileSync(pidFile, "utf8"), 10);
+    await service.close();
+    service = null;
+
+    // Give OS a brief tick to reap child process
+    await new Promise((r) => setTimeout(r, 80));
+    let stillAlive = true;
+    try {
+      process.kill(cfPid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    assert.equal(stillAlive, false, "cloudflared child should be terminated on close()");
+  } finally {
+    if (service) {
+      await service.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+test("RemoteDebug bridge: submits review JSON and maps revise/approve callbacks", async () => {
+  const dir = initTempProject("dw-rd-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-rd-"));
+  const capturedPayloadPath = path.join(mockBinDir, "captured-review.json");
+  const mockRd = path.join(mockBinDir, "rd");
+
+  const draftPath = path.join(dir, "docs", "design", "ipad-design-draft.html");
+  fs.mkdirSync(path.dirname(draftPath), { recursive: true });
+  fs.writeFileSync(draftPath, "<!doctype html><h1>Draft</h1>", "utf8");
+
+  // Validate UTF-8 byte truncation helper for Korean titles
+  const longKoreanTitle = "가".repeat(90); // 270 UTF-8 bytes
+  assert.ok(
+    Buffer.byteLength(truncateUtf8Bytes(longKoreanTitle, 190), "utf8") <= 190,
+  );
+
+  fs.writeFileSync(
+    mockRd,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const [cmd, arg] = process.argv.slice(1);
+if (cmd === "status") {
+  console.log(JSON.stringify({
+    ok: true,
+    projects: [{ name: "HarmonicField", container: ${JSON.stringify(path.join(dir, "HarmonicField.xcodeproj"))} }]
+  }));
+  process.exit(0);
+}
+if (cmd === "review") {
+  const payload = JSON.parse(fs.readFileSync(arg, "utf8"));
+  fs.writeFileSync(${JSON.stringify(capturedPayloadPath)}, JSON.stringify(payload, null, 2));
+  console.log(JSON.stringify({
+    ok: true,
+    review: { id: "rv_test_123", itemId: payload.item_id, revision: 1 },
+    deliveryGuidance: "auto-paseo"
+  }));
+  process.exit(0);
+}
+console.log(JSON.stringify({ ok: false, error: "unknown cmd" }));
+process.exit(1);
+' "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  // Create dummy xcodeproj inside projectDir so inferRemoteDebugProject matches it
+  fs.mkdirSync(path.join(dir, "HarmonicField.xcodeproj"), { recursive: true });
+
+  const service = await startReviewService({
+    projectDir: dir,
+    transport: "local",
+    drafts: ["docs/design/ipad-design-draft.html"],
+    remotedebug: true,
+    rdBin: mockRd,
+  });
+
+  try {
+    assert.ok(service.remotedebug);
+    assert.equal(service.remotedebug.reviewId, "rv_test_123");
+    assert.ok(fs.existsSync(capturedPayloadPath));
+
+    const submitted = JSON.parse(
+      fs.readFileSync(capturedPayloadPath, "utf8"),
+    ) as {
+      title: string;
+      review_url: string;
+      project: string;
+      callback_url: string;
+      callback_token: string;
+      media: Array<{ file_path: string }>;
+      option_groups: Array<{ id: string; options: Array<{ id: string }> }>;
+    };
+    assert.ok(Buffer.byteLength(submitted.title, "utf8") <= 200);
+    assert.equal(submitted.review_url, service.remoteUrl);
+    assert.equal(
+      submitted.project,
+      path.join(dir, "HarmonicField.xcodeproj"),
+    );
+    assert.equal(submitted.media.length, 1);
+    assert.equal(submitted.option_groups[0]!.id, "candidate");
+    assert.equal(submitted.option_groups[0]!.options.length, 3);
+
+    // Ensure review-session.json NEVER leaks authToken or callbackToken
+    const sessionMeta = fs.readFileSync(
+      path.join(dir, ".design-env", "review-session.json"),
+      "utf8",
+    );
+    assert.equal(sessionMeta.includes(service.authToken), false);
+    assert.equal(sessionMeta.includes(submitted.callback_token), false);
+
+    // 1. Callback rejects bad token (401) and forwarded proxy headers (403)
+    const badAuth = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer wrong-token",
+      },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    const proxied = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${submitted.callback_token}`,
+        "X-Forwarded-For": "203.0.113.10",
+      },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(proxied.status, 403);
+
+    // 2. Callback decision = revise -> writes feedback.json & updates status
+    const chosenId = submitted.option_groups[0]!.options[1]!.id;
+    const reviseRes = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${submitted.callback_token}`,
+      },
+      body: JSON.stringify({
+        type: "rd.review.decision",
+        version: 1,
+        decision: "revise",
+        selections: { candidate: [chosenId] },
+        note: "Need slightly larger reading margins on iPad portrait.",
+      }),
+    });
+    assert.equal(reviseRes.status, 200);
+    const reviseData = (await reviseRes.json()) as {
+      ok: boolean;
+      action: string;
+      selectedCandidateId: string;
+    };
+    assert.equal(reviseData.ok, true);
+    assert.equal(reviseData.action, "feedback_saved");
+    assert.equal(reviseData.selectedCandidateId, chosenId);
+    assert.equal(
+      fs.existsSync(path.join(dir, ".design-env", "feedback.json")),
+      true,
+    );
+
+    const statusRes1 = await fetch(
+      `http://127.0.0.1:${service.port}/api/review/status`,
+      { headers: { "X-Review-Token": service.authToken } },
+    );
+    assert.equal(statusRes1.status, 200);
+    const statusJson1 = (await statusRes1.json()) as { status: string };
+    assert.equal(statusJson1.status, "feedback_received");
+
+    // 3. Callback decision = approve -> writes decisions.json + compiles artifacts
+    const approveRes = await fetch(submitted.callback_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${submitted.callback_token}`,
+      },
+      body: JSON.stringify({
+        type: "rd.review.decision",
+        version: 1,
+        decision: "approve",
+        selections: { candidate: [chosenId] },
+        note: "Approved from RemoteDebug iPad inbox.",
+      }),
+    });
+    assert.equal(approveRes.status, 200);
+    const approveData = (await approveRes.json()) as {
+      ok: boolean;
+      action: string;
+      writtenFiles: string[];
+    };
+    assert.equal(approveData.ok, true);
+    assert.equal(approveData.action, "finalized");
+    assert.ok(approveData.writtenFiles.includes(".design-env/decisions.json"));
+    assert.ok(approveData.writtenFiles.includes("DESIGN.md"));
+    assert.equal(fs.existsSync(path.join(dir, "DESIGN.md")), true);
+
+    const statusRes2 = await fetch(
+      `http://127.0.0.1:${service.port}/api/review/status`,
+      { headers: { "X-Review-Token": service.authToken } },
+    );
+    const statusJson2 = (await statusRes2.json()) as { status: string };
+    assert.equal(statusJson2.status, "finalized");
+  } finally {
+    await service.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+test("review service: TTL expiry closes server and resolves waitForDecision", async () => {
+  const dir = initTempProject("dw-ttl-");
+  const service = await startReviewService({
+    projectDir: dir,
+    transport: "local",
+    ttlMinutes: 0.003, // ~180ms
+  });
+
+  try {
+    const outcome = await service.waitForDecision();
+    assert.equal(outcome.status, "expired");
+    assert.equal(outcome.source, "ttl");
+  } finally {
+    await service.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI review --transport local --draft --wait --json exits cleanly with valid JSON on decision", async () => {
+  const dir = initTempProject("dw-cli-wait-");
+  const draftPath = path.join(dir, "docs", "draft.html");
+  fs.mkdirSync(path.dirname(draftPath), { recursive: true });
+  fs.writeFileSync(draftPath, "<!doctype html><h1>CLI Wait Draft</h1>", "utf8");
+
+  const token = "cli-test-capability-token-0123456789";
+
+  try {
+    const child = spawn(
+      process.execPath,
+      [
+        cliBin,
+        "review",
+        "--project",
+        dir,
+        "--transport",
+        "local",
+        "--draft",
+        "docs/draft.html",
+        "--token",
+        token,
+        "--wait",
+        "--json",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d: Buffer) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+
+    // Wait until stderr announces Local URL
+    const localUrl = await new Promise<string>((resolve, reject) => {
+      const deadline = setTimeout(
+        () => reject(new Error(`CLI review timed out. stderr=${stderr}`)),
+        8000,
+      );
+      const check = () => {
+        const m = stderr.match(/Local URL:\s+(http:\/\/127\.0\.0\.1:\d+\/\?t=\S+)/);
+        if (m) {
+          clearTimeout(deadline);
+          resolve(m[1]!);
+        }
+      };
+      child.stderr.on("data", check);
+      child.once("exit", (code) => {
+        clearTimeout(deadline);
+        reject(new Error(`CLI exited early (${code}): ${stderr}`));
+      });
+    });
+
+    const origin = new URL(localUrl).origin;
+    const sessRes = await fetch(`${origin}/api/session`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(sessRes.status, 200);
+    const sessJson = (await sessRes.json()) as {
+      session: {
+        candidates: Array<{ id: string; defaultDials: unknown; default3D: unknown }>;
+      };
+    };
+    const cand = sessJson.session.candidates[0]!;
+
+    const fbRes = await fetch(`${origin}/api/feedback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        selectedCandidateId: cand.id,
+        dials: cand.defaultDials,
+        dials3D: cand.default3D,
+        rejectedPatterns: [],
+        notes: "Looks good for Round 2.",
+      }),
+    });
+    assert.equal(fbRes.status, 200);
+
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.once("exit", resolve);
+    });
+    assert.equal(exitCode, 0, stderr);
+
+    const result = JSON.parse(stdout) as {
+      ok: boolean;
+      status: string;
+      transport: string;
+      outcome: { status: string; source: string };
+    };
+    assert.equal(result.ok, true);
+    assert.equal(result.status, "feedback_received");
+    assert.equal(result.transport, "local");
+    assert.equal(result.outcome.source, "studio");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
