@@ -130,6 +130,62 @@ function isLoopbackHost(host: string): boolean {
   return h === "127.0.0.1" || h === "localhost" || h === "::1";
 }
 
+function extractHostHeaderName(rawHost: string | undefined): string | null {
+  if (!rawHost) {
+    return null;
+  }
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith("[")) {
+    const endIdx = trimmed.indexOf("]");
+    if (endIdx === -1) {
+      return null;
+    }
+    return trimmed.slice(0, endIdx + 1);
+  }
+  const colonIdx = trimmed.indexOf(":");
+  return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
+}
+
+function isAllowedLoopbackRequestHost(rawHost: string | undefined): boolean {
+  const hostname = extractHostHeaderName(rawHost);
+  if (!hostname) {
+    return false;
+  }
+  return (
+    hostname === "127.0.0.1" ||
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
+}
+
+function buildAuthCookieHeader(
+  req: http.IncomingMessage,
+  authToken: string,
+  expiresAt?: string,
+): string {
+  const cookieParts = [
+    `${COOKIE_NAME}=${encodeURIComponent(authToken)}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+  ];
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs)) {
+      const ttlSeconds = Math.max(1, Math.floor((expMs - Date.now()) / 1000));
+      cookieParts.push(`Max-Age=${ttlSeconds}`);
+    }
+  }
+  if (isHttpsRequest(req)) {
+    cookieParts.push("Secure");
+  }
+  return cookieParts.join("; ");
+}
+
 function constantTimeEqual(a: string, b: string): boolean {
   const ha = crypto.createHash("sha256").update(a, "utf8").digest();
   const hb = crypto.createHash("sha256").update(b, "utf8").digest();
@@ -227,7 +283,24 @@ function sendUnauthorized(
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>401 Unauthorized · design-workbench</title></head>
 <body style="font-family:-apple-system,sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#141517;line-height:1.5">
   <h1 style="font-size:18px;margin-bottom:8px">401 Unauthorized</h1>
-  <p style="color:#596068">유효한 원격 검토 토큰(<code>?t=...</code>)이 필요합니다. 링크를 다시 확인해 주세요.</p>
+  <p style="color:#596068">유효한 원격 검토 토큰(<code>?t=...</code> 또는 <code>#t=...</code>)이 필요합니다. 링크를 다시 확인해 주세요.</p>
+  <script>
+    (function(){
+      var h = window.location.hash || "";
+      var m = h.match(/(?:^#|&)(?:t|token)=([^&]+)/);
+      if (!m) return;
+      try {
+        var tok = decodeURIComponent(m[1]);
+        fetch("/api/auth/exchange", { method: "POST", headers: { "X-Review-Token": tok } })
+          .then(function(r){
+            if (r.ok) {
+              window.history.replaceState(null, "", window.location.pathname + window.location.search);
+              window.location.reload();
+            }
+          }).catch(function(){});
+      } catch (e) {}
+    })();
+  </script>
 </body>
 </html>`);
 }
@@ -681,6 +754,12 @@ export async function startStudioServer(
     const method = req.method ?? "GET";
 
     try {
+      // 0. Guard unauthenticated local loopback listener against DNS rebinding
+      if (!authEnabled && isLoopbackHost(host) && !isAllowedLoopbackRequestHost(req.headers.host)) {
+        sendJson(res, 403, { error: "Forbidden Host header on loopback listener" });
+        return;
+      }
+
       // 1. RemoteDebug local-only Bearer callback (independent from browser authToken)
       if (method === "POST" && urlPath === "/api/remotedebug-callback") {
         if (!callbackToken) {
@@ -690,6 +769,13 @@ export async function startStudioServer(
         if (!isLocalLoopbackSocket(req)) {
           sendJson(res, 403, {
             error: "RemoteDebug callback is restricted to local loopback requests",
+          });
+          return;
+        }
+        const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+        if (req.headers.origin !== undefined || secFetchSite === "cross-site") {
+          sendJson(res, 403, {
+            error: "Cross-site browser requests are forbidden on callback endpoint",
           });
           return;
         }
@@ -850,6 +936,30 @@ export async function startStudioServer(
       }
 
       // 2. Capability token authentication for all other routes when enabled
+      if (authEnabled && authToken && method === "POST" && urlPath === "/api/auth/exchange") {
+        const authHeader = String(req.headers.authorization ?? "");
+        const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+        const bearerToken = bearerMatch?.[1]?.trim();
+        const headerToken =
+          typeof req.headers["x-review-token"] === "string"
+            ? req.headers["x-review-token"].trim()
+            : undefined;
+        const presented = bearerToken ?? headerToken;
+        if (!presented || !constantTimeEqual(presented, authToken)) {
+          sendJson(res, 401, { error: "Unauthorized: valid review token required" });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          {
+            "Set-Cookie": buildAuthCookieHeader(req, authToken, options.expiresAt),
+          },
+        );
+        return;
+      }
+
       if (authEnabled && authToken) {
         const queryToken = parsedUrl.searchParams.get("t");
         if (
@@ -862,19 +972,10 @@ export async function startStudioServer(
           const cleanSearch = cleanParams.toString();
           const cleanLocation =
             urlPath + (cleanSearch.length > 0 ? `?${cleanSearch}` : "");
-          const cookieParts = [
-            `${COOKIE_NAME}=${encodeURIComponent(authToken)}`,
-            "HttpOnly",
-            "SameSite=Lax",
-            "Path=/",
-          ];
-          if (isHttpsRequest(req)) {
-            cookieParts.push("Secure");
-          }
           res.writeHead(302, {
             ...SECURITY_HEADERS,
             Location: cleanLocation,
-            "Set-Cookie": cookieParts.join("; "),
+            "Set-Cookie": buildAuthCookieHeader(req, authToken, options.expiresAt),
           });
           res.end();
           return;

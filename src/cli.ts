@@ -4,6 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileDesignEnvironment } from "./compiler/compile.js";
+import {
+  type HostGateAction,
+  listKcSecretHostGates,
+  requestKcSecretHostGate,
+} from "./kc-secret-gate.js";
 import { lintProject } from "./lint/linter.js";
 import { checkDesignSync } from "./lint/sync-check.js";
 import type { SessionSpec } from "./schema.js";
@@ -27,6 +32,7 @@ Usage:
   design-workbench compile [--project <dir>]
   design-workbench sync-check [--project <dir>]
   design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
+  design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
   design-workbench --help
 `);
 }
@@ -562,6 +568,48 @@ async function run(): Promise<void> {
     }
 
     process.exit(report.exitCode);
+  }
+
+  if (command === "host-gate") {
+    const asJson = args.includes("--json");
+    const listOnly = args.includes("--list") || !args.includes("--action");
+    const kcSecretBin = parseFlag(args, "--kc-secret-bin");
+
+    if (listOnly && !args.includes("--action")) {
+      const result = await listKcSecretHostGates({ kcSecretBin });
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+
+    const actionRaw = parseFlag(args, "--action");
+    if (actionRaw !== "xcode-mcp-approve" && actionRaw !== "xcode-mcp-allow-folder") {
+      throw new Error(
+        'Invalid or missing --action. Expected "xcode-mcp-approve" or "xcode-mcp-allow-folder".',
+      );
+    }
+    const action: HostGateAction = actionRaw;
+    const folderPath = parseFlag(args, "--path") ?? (action === "xcode-mcp-allow-folder" ? projectDir : undefined);
+    const reason = parseFlag(args, "--reason");
+    const remote = args.includes("--remote");
+    const timeoutRaw = parseFlag(args, "--timeout");
+    const timeoutSeconds = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : undefined;
+
+    const result = await requestKcSecretHostGate({
+      action,
+      folderPath,
+      reason,
+      remote,
+      timeoutSeconds,
+      kcSecretBin,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    console.log(
+      `Host gate ${action} verified=${String(result.verified ?? false)} executed=${String(result.executed ?? false)}`,
+    );
+    return;
   }
 
   console.error(`Unknown command: ${command}`);

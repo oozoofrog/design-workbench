@@ -63,6 +63,7 @@ design-workbench review [--project <dir>] [--draft <paths...>] [--transport swif
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
+design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
 ```
 
 ### 원격 디자인 시안 검토 서비스 (`review`) 및 실시간 네이티브 앱
@@ -73,6 +74,7 @@ design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict
 - **딥링크 전달 (`--push-app-link`)**: `design-workbench://connect?url=<encoded-remote-url>` 딥링크를 생성하고 RemoteDebug `rd link`로 iPad/iPhone에 전송해 원격 시안을 전용 앱에서 바로 열 수 있습니다.
 - **Swiftail macOS 도우미 패키지 (`Packages/DesignWorkbenchSwiftail`)**: `--transport swiftail` 실행 시 `SWIFTAIL_BRIDGE_BIN` 또는 `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>` 도우미를 실행해 JSONL 이벤트(`needs_login`, `needs_approval`, `waiting_certificate`, `ready`, `error`)를 소비하며 소유자 `whoIs` 검증과 무버퍼 SSE 스트리밍을 갖춘 tailnet 전용 HTTPS 접속을 제공합니다.
 - **RemoteDebug 검토함 연동 (`--remotedebug`)**: 원격 `review_url`, 시안 미디어, 후보 선택 그룹을 RemoteDebug 검토함에 전달하고 로컬 전용 `POST /api/remotedebug-callback`으로 `approve` / `revise` / `hold` 결정을 받아 자동 반영합니다.
+- **호스트 권한 게이트 (`host-gate`)**: 닫힌 타입 액션(`xcode-mcp-approve`, `xcode-mcp-allow-folder`)과 OS 보호 경로 검증을 거쳐 `kc-secret gate list|request --json`을 호출합니다. 대화형 `sudo` 비밀번호 입력 없이 원격 아웃오브밴드 소유자 승인을 요청할 수 있습니다(최신 `kc-secret` 배포 및 `KC_SECRET_HOST_ADMIN_PASSWORD` 1회 금고 등록 필요).
 
 ### 컴파일 산출물 (Compiled Design Environment)
 

@@ -7,6 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { type SessionSpec, validateSessionSpec } from "../schema.js";
+import {
+  listKcSecretHostGates,
+  requestKcSecretHostGate,
+  validateHostGateFolder,
+} from "../kc-secret-gate.js";
 import { resolveMountedDrafts } from "../studio/drafts.js";
 import { truncateUtf8Bytes } from "../studio/remotedebug.js";
 import {
@@ -956,6 +961,165 @@ process.exit(1);
     if (service) {
       await service.close();
     }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(mockBinDir, { recursive: true, force: true });
+  }
+});
+
+test("security hardening + kc-secret host-gate bridge: enforces Host guard, callback Origin/Sec-Fetch-Site block, POST /api/auth/exchange, and mocked kc-secret gate", async () => {
+  const dir = initTempProject("dw-hardening-");
+  const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-mock-kc-"));
+  const appsDir = path.join(dir, "Apps");
+  fs.mkdirSync(appsDir, { recursive: true });
+  const mockKc = path.join(mockBinDir, "kc-secret");
+  const invokedArgsPath = path.join(mockBinDir, "kc-args.json");
+
+  fs.writeFileSync(
+    mockKc,
+    `#!/bin/sh
+exec "${process.execPath}" -e '
+const fs = require("node:fs");
+const args = process.argv.slice(1);
+fs.writeFileSync(${JSON.stringify(invokedArgsPath)}, JSON.stringify(args));
+if (args[0] === "gate" && args[1] === "list") {
+  console.log(JSON.stringify({ ok: true, pending_count: 0, pending_gates: [], status: { permission_state: "enabled", is_enabled: true } }));
+  process.exit(0);
+}
+if (args[0] === "gate" && args[1] === "request") {
+  const pIdx = args.indexOf("--path");
+  console.log(JSON.stringify({
+    ok: true,
+    action: args[args.indexOf("--action") + 1],
+    canonical_folder_path: pIdx >= 0 ? args[pIdx + 1] : null,
+    executed: true,
+    verified: true
+  }));
+  process.exit(0);
+}
+console.error("unexpected args");
+process.exit(2);
+' -- "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  // 1. Unauthenticated local loopback server rejects DNS-rebinding Host headers (403)
+  const localHandle = await startStudioServer({
+    projectDir: dir,
+    host: "127.0.0.1",
+  });
+  // 2. Authenticated server enforces CSRF Origin/Sec-Fetch-Site checks and supports POST /api/auth/exchange
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  const callbackSecret = "cb_secret_hardening_123";
+  const authHandle = await startStudioServer({
+    projectDir: dir,
+    host: "127.0.0.1",
+    requireAuth: true,
+    callbackToken: callbackSecret,
+    expiresAt,
+  });
+
+  try {
+    const evilHostStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: localHandle.port,
+          path: "/api/health",
+          method: "GET",
+          headers: { Host: "evil.attacker:4120" },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(evilHostStatus, 403);
+
+    const okHostRes = await fetch(`${localHandle.url}/api/health`);
+    assert.equal(okHostRes.status, 200);
+
+    // Callback with Origin header or Sec-Fetch-Site: cross-site is rejected 403 even with valid callbackToken
+    const originBlocked = await fetch(`${authHandle.url}/api/remotedebug-callback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${callbackSecret}`,
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ decision: "hold", option_id: "calm-atelier" }),
+    });
+    assert.equal(originBlocked.status, 403);
+
+    const secFetchBlocked = await fetch(`${authHandle.url}/api/remotedebug-callback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${callbackSecret}`,
+        "Sec-Fetch-Site": "cross-site",
+      },
+      body: JSON.stringify({ decision: "hold", option_id: "calm-atelier" }),
+    });
+    assert.equal(secFetchBlocked.status, 403);
+
+    // 401 HTML body contains #t= fragment exchange fallback without putting token in query string
+    const unauthPage = await fetch(`${authHandle.url}/`);
+    assert.equal(unauthPage.status, 401);
+    const unauthHtml = await unauthPage.text();
+    assert.ok(unauthHtml.includes("/api/auth/exchange"));
+
+    // POST /api/auth/exchange sets HttpOnly cookie with bounded Max-Age
+    const exchangeBad = await fetch(`${authHandle.url}/api/auth/exchange`, {
+      method: "POST",
+      headers: { "X-Review-Token": "wrong-token" },
+    });
+    assert.equal(exchangeBad.status, 401);
+
+    const exchangeOk = await fetch(`${authHandle.url}/api/auth/exchange`, {
+      method: "POST",
+      headers: { "X-Review-Token": authHandle.authToken! },
+    });
+    assert.equal(exchangeOk.status, 200);
+    const cookieHeader = exchangeOk.headers.get("set-cookie") ?? "";
+    assert.ok(cookieHeader.includes("dw_review_token="));
+    assert.ok(cookieHeader.includes("HttpOnly"));
+    assert.ok(cookieHeader.includes("Max-Age="));
+
+    const cookiePair = cookieHeader.split(";")[0]!;
+    const sessionAfterExchange = await fetch(`${authHandle.url}/api/session`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(sessionAfterExchange.status, 200);
+
+    // 3. Host gate validation & mocked kc-secret bridge
+    assert.throws(() => validateHostGateFolder("relative/Apps"), /absolute/);
+    assert.throws(() => validateHostGateFolder("/System"), /protected/i);
+    assert.throws(() => validateHostGateFolder("/Library/Preferences"), /protected/i);
+
+    const listed = await listKcSecretHostGates({ kcSecretBin: mockKc });
+    assert.equal(listed.ok, true);
+
+    const approved = await requestKcSecretHostGate({
+      action: "xcode-mcp-allow-folder",
+      folderPath: appsDir,
+      reason: "Unit test gate",
+      remote: true,
+      timeoutSeconds: 60,
+      kcSecretBin: mockKc,
+    });
+    assert.equal(approved.ok, true);
+    assert.equal(approved.verified, true);
+    assert.equal(approved.canonical_folder_path, fs.realpathSync(appsDir));
+
+    const argsUsed = JSON.parse(fs.readFileSync(invokedArgsPath, "utf8")) as string[];
+    assert.ok(argsUsed.includes("xcode-mcp-allow-folder"));
+    assert.ok(argsUsed.includes("--remote"));
+  } finally {
+    await localHandle.close();
+    await authHandle.close();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(mockBinDir, { recursive: true, force: true });
   }

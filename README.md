@@ -71,6 +71,7 @@ design-workbench review [--project <dir>] [--draft <paths...>] [--transport swif
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
+design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
 ```
 
 ### Remote Design Draft Review (`review`) & Native Studio App
@@ -81,6 +82,7 @@ design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict
 - **Deep-link handoff (`--push-app-link`)**: Emits `design-workbench://connect?url=<encoded-remote-url>` in JSON/CLI output and pushes the link via `rd link` so mobile reviewers open the tokenized review directly in Design Studio.
 - **Swiftail macOS helper (`Packages/DesignWorkbenchSwiftail`)**: `--transport swiftail` spawns `SWIFTAIL_BRIDGE_BIN` (or `~/.local/bin/design-workbench-swiftail --upstream http://127.0.0.1:<port> --hostname <name>`) and consumes JSONL status lines (`needs_login`, `needs_approval`, `waiting_certificate`, `ready` with `https://<host>.tail0001.ts.net`, `error`) to serve tailnet-private HTTPS without public internet exposure, enforcing owner-verified `whoIs` admission and unbuffered SSE streaming.
 - **RemoteDebug bridge (`--remotedebug`)**: Submits the tokenized `review_url`, draft media, and candidate `option_groups` via `rd review`, and maps `approve` / `revise` / `hold` callbacks on local-only `POST /api/remotedebug-callback` directly to `.design-env/decisions.json` (+ compile) or `.design-env/feedback.json`.
+- **Host permission gate (`host-gate`)**: Wraps `kc-secret gate list|request --json` with closed typed actions (`xcode-mcp-approve`, `xcode-mcp-allow-folder`) and OS path validation so agents can trigger `.strict` out-of-band owner approval without interactive `sudo` prompts (requires `kc-secret` deployed with `gate` support and `KC_SECRET_HOST_ADMIN_PASSWORD` stored once in the vault).
 
 ### Compiled Design Environment
 
