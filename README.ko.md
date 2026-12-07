@@ -61,13 +61,14 @@ Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에�
 ## CLI 레퍼런스 (CLI Reference)
 
 ```sh
-design-workbench init [--project <dir>] [--example]
-design-workbench review [--project <dir>] [--draft <paths...>] [--ttl <minutes>] [--wait] [--json]
-design-workbench hub register --project <dir> [--wake] [--json]
-design-workbench hub [wake|list|status] [--project <dir>] [--json]
+design-workbench init [--project <dir>] [--example] [--no-hub]
+design-workbench review [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench studio [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--ttl <minutes>] [--json]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
+design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
 ```
 
 > CLI 표면은 `Packages/DesignWorkbench`가 소유합니다. 정확한 플래그는 `design-workbench --help`를 기준으로 합니다.

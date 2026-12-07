@@ -67,13 +67,14 @@ See [SKILL.md](skills/design-workbench/SKILL.md) for the full facilitator protoc
 ## CLI Reference
 
 ```sh
-design-workbench init [--project <dir>] [--example]
-design-workbench review [--project <dir>] [--draft <paths...>] [--ttl <minutes>] [--wait] [--json]
-design-workbench hub register --project <dir> [--wake] [--json]
-design-workbench hub [wake|list|status] [--project <dir>] [--json]
+design-workbench init [--project <dir>] [--example] [--no-hub]
+design-workbench review [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench studio [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
+design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--ttl <minutes>] [--json]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
+design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
 ```
 
 > The CLI surface is owned by `Packages/DesignWorkbench`; run `design-workbench --help` for the authoritative flag list.
