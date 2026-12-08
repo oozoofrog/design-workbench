@@ -1,65 +1,10 @@
 import SwiftUI
 import WebKit
 
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
 /// Custom scheme handler isolating prototype HTML inside `dw-draft://<projectId>/drafts/...`
 /// so untrusted draft JS can only issue `GET`/`HEAD` requests under `/drafts/` and cannot hit `/api/*` or `/v1/hub/*`.
 final class DraftSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     typealias Loader = @Sendable (URLRequest) async throws -> (HTTPURLResponse, Data)
-
-    nonisolated static func makeLoopbackLoader(
-        target: StudioConnectionTarget,
-        configuration: URLSessionConfiguration? = nil
-    ) -> Loader {
-        let config: URLSessionConfiguration
-        if let configuration {
-            config = configuration
-        } else {
-            let ephemeral = URLSessionConfiguration.ephemeral
-            ephemeral.requestCachePolicy = .reloadIgnoringLocalCacheData
-            config = ephemeral
-        }
-        let session = URLSession(configuration: config, delegate: NoRedirectSessionDelegate(), delegateQueue: nil)
-        return { request in
-            guard let reqURL = request.url,
-                  var reqComps = URLComponents(url: reqURL, resolvingAgainstBaseURL: false),
-                  let targetComps = URLComponents(url: target.baseURL, resolvingAgainstBaseURL: false) else {
-                throw URLError(.badURL)
-            }
-            reqComps.scheme = targetComps.scheme
-            reqComps.host = targetComps.host
-            reqComps.port = targetComps.port
-            guard let upstreamURL = reqComps.url else {
-                throw URLError(.badURL)
-            }
-
-            var outgoing = URLRequest(url: upstreamURL, cachePolicy: .reloadIgnoringLocalCacheData)
-            outgoing.httpMethod = request.httpMethod ?? "GET"
-            if let accept = request.value(forHTTPHeaderField: "Accept") {
-                outgoing.setValue(accept, forHTTPHeaderField: "Accept")
-            }
-            if let token = target.token, !token.isEmpty {
-                outgoing.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                outgoing.setValue(token, forHTTPHeaderField: "X-Review-Token")
-            }
-            let (data, response) = try await session.data(for: outgoing)
-            guard let http = response as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
-            return (http, data)
-        }
-    }
 
     private let lock = NSLock()
     private var loader: Loader?
@@ -137,7 +82,7 @@ final class DraftSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Sendabl
             return
         }
 
-        guard let upstreamURL = URL(string: "http://127.0.0.1\(upstreamTarget)") else {
+        guard let upstreamURL = URL(string: "https://design-studio.tailnet\(upstreamTarget)") else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
             return
         }

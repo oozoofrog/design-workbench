@@ -131,7 +131,7 @@ enum TailnetHTTPCodec {
             suppressed.insert(k.lowercased())
         }
 
-        let hostHeader = url.port.map { "\(url.host ?? "127.0.0.1"):\($0)" } ?? (url.host ?? "127.0.0.1")
+        let hostHeader = url.port.map { "\(url.host ?? "design-studio.tailnet"):\($0)" } ?? (url.host ?? "design-studio.tailnet")
         lines.append("Host: \(hostHeader)")
 
         if let existing = request.allHTTPHeaderFields {

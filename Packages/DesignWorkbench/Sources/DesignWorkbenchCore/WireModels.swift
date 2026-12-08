@@ -229,7 +229,7 @@ public struct StudioSessionResponse: Codable, Sendable, Equatable {
     }
 }
 
-// MARK: - Mac Studio Hub wire models
+// MARK: - Project Catalog Store model
 
 public struct PersistedHubProjectEntry: Codable, Sendable, Equatable {
     public var projectId: String
@@ -239,13 +239,14 @@ public struct PersistedHubProjectEntry: Codable, Sendable, Equatable {
     public var round: Int
     public var status: ReviewStatus
     public var draftCount: Int
+    public var hasCanvas: Bool?
     public var updatedAt: String
-    /// Absolute path of the native `design-workbench` binary that can `review` this project.
     public var cliBinPath: String?
 
     public init(
         projectId: String, projectName: String, projectSlug: String, projectDir: String, round: Int,
-        status: ReviewStatus, draftCount: Int, updatedAt: String, cliBinPath: String? = nil
+        status: ReviewStatus, draftCount: Int, hasCanvas: Bool? = nil, updatedAt: String,
+        cliBinPath: String? = nil
     ) {
         self.projectId = projectId
         self.projectName = projectName
@@ -254,130 +255,9 @@ public struct PersistedHubProjectEntry: Codable, Sendable, Equatable {
         self.round = round
         self.status = status
         self.draftCount = draftCount
+        self.hasCanvas = hasCanvas
         self.updatedAt = updatedAt
         self.cliBinPath = cliBinPath
     }
 }
 
-public struct HubDiscoveryFile: Codable, Sendable, Equatable {
-    public var version: Int
-    public var pid: Int32
-    public var port: Int
-    public var hubToken: String
-    public var hostId: String
-    public var hostName: String
-    public var fqdn: String?
-    public var nodeState: String
-    public var pairedPeerCount: Int
-    public var tailnetLockSignCommand: String?
-    public var updatedAt: String
-
-    public init(
-        version: Int = 1, pid: Int32, port: Int, hubToken: String, hostId: String, hostName: String,
-        fqdn: String? = nil, nodeState: String, pairedPeerCount: Int,
-        tailnetLockSignCommand: String? = nil, updatedAt: String
-    ) {
-        self.version = version
-        self.pid = pid
-        self.port = port
-        self.hubToken = hubToken
-        self.hostId = hostId
-        self.hostName = hostName
-        self.fqdn = fqdn
-        self.nodeState = nodeState
-        self.pairedPeerCount = pairedPeerCount
-        self.tailnetLockSignCommand = tailnetLockSignCommand
-        self.updatedAt = updatedAt
-    }
-}
-
-public struct HubLocalRegistrationRequest: Codable, Sendable, Equatable {
-    public var projectId: String
-    public var projectName: String
-    public var projectSlug: String
-    public var projectDir: String
-    public var port: Int
-    public var authToken: String?
-    public var transport: ReviewTransport
-    public var status: ReviewStatus
-    public var round: Int
-    public var draftCount: Int
-    public var expiresAt: String?
-    public var pid: Int32
-
-    public init(
-        projectId: String, projectName: String, projectSlug: String, projectDir: String, port: Int,
-        authToken: String?, transport: ReviewTransport, status: ReviewStatus, round: Int,
-        draftCount: Int, expiresAt: String?, pid: Int32
-    ) {
-        self.projectId = projectId
-        self.projectName = projectName
-        self.projectSlug = projectSlug
-        self.projectDir = projectDir
-        self.port = port
-        self.authToken = authToken
-        self.transport = transport
-        self.status = status
-        self.round = round
-        self.draftCount = draftCount
-        self.expiresAt = expiresAt
-        self.pid = pid
-    }
-}
-
-public struct HubLocalHeartbeatRequest: Codable, Sendable, Equatable {
-    public var projectId: String
-    public var pid: Int32
-    public var status: ReviewStatus?
-    public var round: Int?
-    public var draftCount: Int?
-
-    public init(projectId: String, pid: Int32, status: ReviewStatus?, round: Int?, draftCount: Int?) {
-        self.projectId = projectId
-        self.pid = pid
-        self.status = status
-        self.round = round
-        self.draftCount = draftCount
-    }
-}
-
-public struct HubLocalUnregisterRequest: Codable, Sendable, Equatable {
-    public var projectId: String
-    public var finalStatus: ReviewStatus?
-    public var lastSessionSnapshot: StudioSessionResponse?
-
-    public init(projectId: String, finalStatus: ReviewStatus?, lastSessionSnapshot: StudioSessionResponse?) {
-        self.projectId = projectId
-        self.finalStatus = finalStatus
-        self.lastSessionSnapshot = lastSessionSnapshot
-    }
-}
-
-public struct HubLocalProjectSummary: Codable, Sendable, Equatable {
-    public var projectId: String
-    /// `live` | `idle`
-    public var activity: String
-    public var localPort: Int?
-    public var status: String?
-    public var round: Int?
-    public var draftCount: Int?
-    public var projectDir: String?
-
-    public init(
-        projectId: String, activity: String, localPort: Int? = nil, status: String? = nil,
-        round: Int? = nil, draftCount: Int? = nil, projectDir: String? = nil
-    ) {
-        self.projectId = projectId
-        self.activity = activity
-        self.localPort = localPort
-        self.status = status
-        self.round = round
-        self.draftCount = draftCount
-        self.projectDir = projectDir
-    }
-
-    public var livePort: Int? {
-        guard activity == "live", let localPort, localPort > 0 else { return nil }
-        return localPort
-    }
-}

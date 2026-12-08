@@ -72,7 +72,7 @@ struct ContentView: View {
                         ContentUnavailableView {
                             Label("No Mounted Draft", systemImage: "safari")
                         } description: {
-                            Text("Switch back to Specimen or pass --draft when launching design-workbench review.")
+                            Text("Specimen으로 전환하거나 design-workbench open --draft <경로> 로 시안을 연결하세요.")
                         }
                     }
                 case .scene3D:
@@ -191,12 +191,12 @@ struct ContentView: View {
                 ProgressView()
                     .controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Connecting to \(store.activeTarget?.baseURL.absoluteString ?? "review server")...")
+                    Text("프로젝트 워크스페이스를 여는 중...")
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                 }
                 Spacer()
-                Button("Cancel") {
+                Button("취소") {
                     store.cancelConnection()
                 }
                 .font(.caption.weight(.medium))
@@ -313,7 +313,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        Text("design-workbench hub register --project <경로> 로도 등록할 수 있습니다.")
+                        Text("design-workbench open --project <경로> 로도 등록할 수 있습니다.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -328,7 +328,7 @@ struct ContentView: View {
                     }
 
                     if store.hubProjects.isEmpty {
-                        Text("에이전트나 터미널에서 design-workbench review / studio 를 실행하면 여기에 즉시 나타납니다.")
+                        Text("터미널에서 design-workbench open --project <경로> 를 실행하거나 위 버튼으로 등록하세요.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -359,7 +359,7 @@ struct ContentView: View {
                         }
 
                         if store.hubProjects.isEmpty {
-                            Text("Mac에서 design-workbench review 또는 studio 가 실행되면 자동으로 연결됩니다.")
+                            Text("Mac의 Design Studio에 프로젝트를 등록하면 별도 서버 없이 즉시 동기화됩니다.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {

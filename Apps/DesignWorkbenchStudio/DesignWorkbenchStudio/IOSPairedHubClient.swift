@@ -275,7 +275,7 @@ final class IOSPairedHubClient {
                 do {
                     let conn = try await self.dialHubConnection()
                     let targetHost = self.pairedHost?.name ?? "Mac"
-                    guard let url = URL(string: "http://127.0.0.1/v1/hub/events") else { break }
+                    guard let url = URL(string: "https://design-studio.tailnet/v1/hub/events") else { break }
                     var req = URLRequest(url: url)
                     req.httpMethod = "GET"
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")

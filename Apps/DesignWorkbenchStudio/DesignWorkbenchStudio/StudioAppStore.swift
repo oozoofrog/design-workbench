@@ -104,12 +104,15 @@ final class StudioAppStore {
     var userBrowsingProjectList: Bool = false
     var showPairingSheet: Bool = false
     var activeDraftSchemeLoader: DraftSchemeHandler.Loader?
+    var onRemoteCanvasUpdated: ((StudioSSECanvasUpdated) -> Void)?
     private var lastFocusedActivity: HubProjectActivityState?
     private var dismissedAnnouncementIds: Set<String> = []
     private var pendingFocusedProjectId: String?
 
     #if os(macOS)
     var macHub: MacStudioHub?
+    private var localEventTask: Task<Void, Never>?
+    private var subscribedLocalEngineInfo: (projectId: String, subId: UUID)?
     #endif
     #if os(iOS)
     var iosHubClient: IOSPairedHubClient?
@@ -386,7 +389,16 @@ final class StudioAppStore {
     }
 
     func returnToProjectList() {
+        #if os(macOS)
+        let closingId = focusedProjectId
+        let engine = macHub?.workspaceEngine
+        #endif
         stopBackgroundTasks()
+        #if os(macOS)
+        if let engine, let closingId {
+            Task { await engine.closeProjectSession(projectId: closingId) }
+        }
+        #endif
         userBrowsingProjectList = true
         isSamplePreview = false
         focusedProjectId = nil
@@ -438,7 +450,17 @@ final class StudioAppStore {
     }
 
     private func connectToHubProject(_ project: HubProjectSummary) async {
+        #if os(macOS)
+        let prevClosingId = (focusedProjectId != project.projectId) ? focusedProjectId : nil
+        let prevEngine = macHub?.workspaceEngine
+        #endif
         stopBackgroundTasks()
+        #if os(macOS)
+        if let prevEngine, let prevClosingId {
+            await prevEngine.closeProjectSession(projectId: prevClosingId)
+        }
+        #endif
+
         isSamplePreview = false
         focusedProjectId = project.projectId
         lastFocusedActivity = project.activity
@@ -447,76 +469,35 @@ final class StudioAppStore {
         statusBanner = nil
 
         #if os(macOS)
+        guard let engine = macHub?.workspaceEngine else { return }
         self.client = defaultClient
-        self.activeDraftSchemeLoader = nil
-        if project.activity == .live, let target = await macHub?.directConnectionTarget(for: project.projectId) {
-            connect(target: target, preserveHubFocus: true)
-            return
-        }
+        self.activeDraftSchemeLoader = engine.makeLocalDraftLoader(projectId: project.projectId)
+        let localTarget = StudioConnectionTarget(
+            baseURL: URL(string: "https://design-studio.workspace/\(project.projectId)")!,
+            token: nil
+        )
+        activeTarget = localTarget
+        lastServerRevision = -1
         connectionPhase = .connecting
-        statusBanner = "로컬 리뷰 서버 준비 중 (\(project.projectName))..."
-        if let awakenedTarget = await macHub?.wakeAndDirectConnectionTarget(for: project.projectId) {
-            connect(target: awakenedTarget, preserveHubFocus: true)
-            return
-        }
-        if let cached = await macHub?.cachedSnapshot(for: project.projectId) {
-            activeTarget = nil
-            applySessionSnapshot(cached, initialLoad: session == nil)
+
+        do {
+            let response = try await engine.openProjectSession(projectId: project.projectId)
+            applySessionSnapshot(response, initialLoad: true)
             connectionPhase = .connected
-            statusBanner = project.status == .feedbackReceived
-                ? "Round 2 초안 준비 대기 중..."
-                : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
-            return
+            startLocalEngineEventStream(engine: engine, projectId: project.projectId)
+        } catch {
+            connectionPhase = .failed(error.localizedDescription)
+            actionError = error.localizedDescription
         }
-        connectionPhase = .failed("리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 design-workbench CLI를 확인해 주세요.")
-        actionError = "리뷰 서버를 시작할 수 없습니다. .design-env/session.json 과 design-workbench CLI를 확인해 주세요."
         #elseif os(iOS)
         guard let iosHubClient else { return }
         self.client = StudioServerClient(transport: iosHubClient.makeTransport(projectId: project.projectId))
         self.activeDraftSchemeLoader = iosHubClient.makeDraftLoader()
-        let syntheticTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1")!, token: nil)
-        activeTarget = syntheticTarget
-        lastServerRevision = -1
-
-        if project.activity == .idle {
-            connectionPhase = .connecting
-            statusBanner = "Mac에서 \(project.projectName) 리뷰 세션을 여는 중..."
-            connectTask = Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let response = try await self.client.fetchSession(target: syntheticTarget)
-                    guard !Task.isCancelled else { return }
-                    self.applySessionSnapshot(response, initialLoad: self.session == nil)
-                    self.connectionPhase = .connected
-                    if iosHubClient.projects.first(where: { $0.projectId == project.projectId })?.activity == .live {
-                        self.lastFocusedActivity = .live
-                        self.statusBanner = nil
-                        self.startSSEStream(for: syntheticTarget)
-                    } else {
-                        try? await Task.sleep(for: .milliseconds(250))
-                        guard !Task.isCancelled else { return }
-                        if iosHubClient.projects.first(where: { $0.projectId == project.projectId })?.activity == .live {
-                            self.lastFocusedActivity = .live
-                            self.statusBanner = nil
-                            self.startSSEStream(for: syntheticTarget)
-                        } else {
-                            self.statusBanner = project.status == .feedbackReceived
-                                ? "Round 2 초안 준비 대기 중..."
-                                : "이전 세션 스냅샷 표시 중 (\(project.projectName))"
-                        }
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.connectionPhase = .failed(error.localizedDescription)
-                    self.actionError = error.localizedDescription
-                }
-            }
-            return
-        }
-
-        connect(target: syntheticTarget, preserveHubFocus: true)
+        let tailnetTarget = StudioConnectionTarget(
+            baseURL: URL(string: "https://design-studio.tailnet")!,
+            token: nil
+        )
+        connect(target: tailnetTarget, preserveHubFocus: true)
         #endif
     }
 
@@ -585,9 +566,6 @@ final class StudioAppStore {
             client = defaultClient
             focusedProjectId = nil
             lastFocusedActivity = nil
-        }
-        if activeDraftSchemeLoader == nil || !preserveHubFocus {
-            activeDraftSchemeLoader = DraftSchemeHandler.makeLoopbackLoader(target: target)
         }
         activeTarget = target
         lastServerRevision = -1
@@ -697,7 +675,7 @@ final class StudioAppStore {
 
     func submitDecision(_ intent: FeedbackDecisionIntent) async {
         guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else {
-            actionError = "실행 중인 리뷰 서버에 연결된 뒤 결정을 제출할 수 있습니다."
+            actionError = "프로젝트를 연 뒤 결정을 저장할 수 있습니다."
             return
         }
         isSubmitting = true
@@ -713,7 +691,16 @@ final class StudioAppStore {
                 notes: notes,
                 decision: intent
             )
-            let response = try await client.postFeedback(target: activeTarget, payload: payload)
+            let response: StudioFeedbackResponse
+            #if os(macOS)
+            if let engine = macHub?.workspaceEngine, let projectId = focusedProjectId {
+                response = try await engine.submitDecision(projectId: projectId, payload: payload)
+            } else {
+                response = try await client.postFeedback(target: activeTarget, payload: payload)
+            }
+            #else
+            response = try await client.postFeedback(target: activeTarget, payload: payload)
+            #endif
             feedback = response.feedback
             let resolvedStatus: ReviewStatus = response.status ?? {
                 switch intent {
@@ -741,7 +728,7 @@ final class StudioAppStore {
 
     func approveAndCompile() async {
         guard !isSamplePreview, let activeTarget, !selectedCandidateId.isEmpty else {
-            actionError = "Connect to a live review server before approving."
+            actionError = "프로젝트를 연 뒤 승인 · 확정할 수 있습니다."
             return
         }
         isSubmitting = true
@@ -756,7 +743,16 @@ final class StudioAppStore {
                 rejectedPatterns: rejectedPatterns,
                 notes: notes
             )
-            let response = try await client.postFinalize(target: activeTarget, payload: payload)
+            let response: StudioFinalizeResponse
+            #if os(macOS)
+            if let engine = macHub?.workspaceEngine, let projectId = focusedProjectId {
+                response = try await engine.approveAndCompile(projectId: projectId, payload: payload)
+            } else {
+                response = try await client.postFinalize(target: activeTarget, payload: payload)
+            }
+            #else
+            response = try await client.postFinalize(target: activeTarget, payload: payload)
+            #endif
             let summaryCount = response.writtenFiles.count
             statusBanner = "Approved & compiled \(summaryCount) outputs (\(response.decisionsPath))"
         } catch {
@@ -775,7 +771,32 @@ final class StudioAppStore {
         streamTask = nil
         pushDebounceTask?.cancel()
         pushDebounceTask = nil
+        #if os(macOS)
+        localEventTask?.cancel()
+        localEventTask = nil
+        if let info = subscribedLocalEngineInfo, let engine = macHub?.workspaceEngine {
+            subscribedLocalEngineInfo = nil
+            Task { await engine.unsubscribeLocalProjectEvents(projectId: info.projectId, id: info.subId) }
+        }
+        #endif
     }
+
+    #if os(macOS)
+    private func startLocalEngineEventStream(engine: LocalWorkspaceEngine, projectId: String) {
+        localEventTask?.cancel()
+        localEventTask = Task { [weak self] in
+            let (subId, stream) = await engine.subscribeLocalProjectEvents(projectId: projectId)
+            await MainActor.run {
+                self?.subscribedLocalEngineInfo = (projectId, subId)
+            }
+            for await event in stream {
+                if Task.isCancelled { break }
+                self?.handleSSEEvent(event)
+            }
+            await engine.unsubscribeLocalProjectEvents(projectId: projectId, id: subId)
+        }
+    }
+    #endif
 
     private func startSSEStream(for target: StudioConnectionTarget) {
         streamTask?.cancel()
@@ -824,6 +845,8 @@ final class StudioAppStore {
         case let .draftUpdated(updated):
             draftReloadNonce += 1
             lastDraftUpdatedLabel = "Updated \(updated.draftId)"
+        case let .canvasUpdated(updated):
+            onRemoteCanvasUpdated?(updated)
         case let .decision(decision):
             reviewStatus = decision.reviewStatus
             applyRemoteLiveState(decision.liveState)
@@ -921,7 +944,16 @@ final class StudioAppStore {
             guard !Task.isCancelled, let self else { return }
             do {
                 self.lastSubmittedRevisionAt = Date()
-                let updated = try await self.client.postLiveState(target: activeTarget, patch: patch)
+                let updated: StudioLiveState
+                #if os(macOS)
+                if let engine = self.macHub?.workspaceEngine, let projectId = self.focusedProjectId {
+                    updated = try await engine.applyLiveStatePatch(projectId: projectId, patch: patch)
+                } else {
+                    updated = try await self.client.postLiveState(target: activeTarget, patch: patch)
+                }
+                #else
+                updated = try await self.client.postLiveState(target: activeTarget, patch: patch)
+                #endif
                 self.lastServerRevision = max(self.lastServerRevision, updated.revision)
                 self.liveState = updated
             } catch {

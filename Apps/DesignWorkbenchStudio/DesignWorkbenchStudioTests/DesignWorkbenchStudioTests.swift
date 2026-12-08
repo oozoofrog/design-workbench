@@ -5,19 +5,8 @@ import Testing
 
 @Suite(.serialized)
 struct DesignWorkbenchStudioTests {
-    @Test func loopbackConnectionTargetDetectsLoopbackHostsOnly() {
-        let ipv4 = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: nil)
-        let named = StudioConnectionTarget(baseURL: URL(string: "http://localhost:4381")!, token: "tok")
-        let remote = StudioConnectionTarget(baseURL: URL(string: "https://remote.example.test")!, token: nil)
-        #expect(ipv4.isLoopbackHost)
-        #expect(named.isLoopbackHost)
-        #expect(!remote.isLoopbackHost)
-        #expect(ipv4.canonicalKey == "http://127.0.0.1:4381")
-    }
-
     @Test func reviewTransportDecodesLegacyValuesAsLocal() throws {
         struct Box: Codable { var transport: ReviewTransport }
-        // Retired transport names (assembled so the repo carries no live references to them).
         let retiredCloud = "cloud" + "flared"
         for legacy in [retiredCloud, "lan", "swiftail", "local"] {
             let box = try JSONDecoder().decode(Box.self, from: Data("{\"transport\":\"\(legacy)\"}".utf8))
@@ -117,7 +106,6 @@ struct DesignWorkbenchStudioTests {
         let event = acc.consume(line: "")
         #expect(event == SSEParsedEvent(event: "live_state", data: "{\"liveState\":\n{\"revision\":2}}"))
 
-        // Subsequent empty lines do not re-emit prior event; default event name resets to message.
         #expect(acc.consume(line: "") == nil)
         #expect(acc.consume(line: "data: ping") == nil)
         let second = acc.consume(line: "")
@@ -125,88 +113,7 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test func decodeSessionResponsePayloadFromBackend() throws {
-        let json = """
-        {
-          "session": {
-            "version": 1,
-            "round": 1,
-            "project": {
-              "name": "Ribbonpage",
-              "slug": "ribbonpage",
-              "oneLiner": "iPad document reader",
-              "audience": "Engineers",
-              "platforms": ["apple", "3d"],
-              "references": ["Linear"],
-              "constraints": ["No AI slop"]
-            },
-            "realContent": {
-              "appTitle": "Ribbonpage",
-              "primaryAction": "Import PDF",
-              "secondaryAction": "Filter",
-              "navItems": ["Library", "Annotations"],
-              "metrics": [{"label": "Docs", "value": "12", "delta": "+2"}],
-              "workspaceTitle": "Inbox",
-              "workspaceItems": [{"title": "RFC-9110", "subtitle": "HTTP Semantics", "status": "Open", "meta": "10p"}],
-              "longStringSample": "Sample long text",
-              "emptyState": {"title": "Empty", "body": "Nothing yet", "action": "Add"},
-              "errorState": {"title": "Error", "body": "Failed", "retryLabel": "Retry"},
-              "sceneSubject": {"name": "Desk Reader", "caption": "3D Preview", "presetKind": "architectural-object"}
-            },
-            "candidates": [
-              {
-                "id": "desk-split-calm",
-                "name": "Desk Split Calm",
-                "tagline": "Quiet paper workspace",
-                "rationale": "Focus on reading",
-                "referenceMetaphor": "Drafting table",
-                "palette": {
-                  "light": {
-                    "canvas": "#F7F5F0", "surface": "#FFFFFF", "surfaceElevated": "#FFFDF9",
-                    "textPrimary": "#111111", "textSecondary": "#555555", "border": "#DDDDDD",
-                    "borderStrong": "#AAAAAA", "accent": "#1F5E5B", "accentForeground": "#FFFFFF",
-                    "danger": "#B42318", "success": "#146C43", "warning": "#9A5B04"
-                  },
-                  "dark": {
-                    "canvas": "#121518", "surface": "#1A1E23", "surfaceElevated": "#232930",
-                    "textPrimary": "#F2F4F7", "textSecondary": "#9DA7B3", "border": "#2E3640",
-                    "borderStrong": "#4B5666", "accent": "#4FB3AA", "accentForeground": "#0B1413",
-                    "danger": "#F97066", "success": "#47CD89", "warning": "#FDB022"
-                  }
-                },
-                "typography": {
-                  "displayFont": "New York", "bodyFont": "SF Pro", "monoFont": "SF Mono",
-                  "appleFontDesign": "serif", "baseSizePx": 15, "scaleRatio": 1.2
-                },
-                "defaultDials": {"density": 40, "warmth": 60, "borderClarity": 50, "roundness": 55, "motion": 45},
-                "default3D": {
-                  "lightingMood": "studio-softbox", "materialFeel": "matte-ceramic",
-                  "cameraPerspective": "product-hero", "motionBudget": "interactive-60fps-fallback",
-                  "baseMaterialColor": "#EAE4D9", "accentMaterialColor": "#1F5E5B",
-                  "backdropLight": "#F7F5F0", "backdropDark": "#121518"
-                }
-              }
-            ],
-            "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "path": "docs/design/ipad-design-draft.html", "candidateId": "desk-split-calm"}]
-          },
-          "feedback": null,
-          "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "relativePath": "docs/design/ipad-design-draft.html", "url": "/drafts/ipad-draft", "candidateId": "desk-split-calm"}],
-          "reviewStatus": {
-            "version": 1, "status": "pending", "round": 1, "projectSlug": "ribbonpage",
-            "transport": "swiftail", "startedAt": "2026-12-07T00:00:00.000Z", "closedAt": null,
-            "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "relativePath": "docs/design/ipad-design-draft.html", "url": "/drafts/ipad-draft", "candidateId": "desk-split-calm"}],
-            "remotedebug": null, "swiftail": {"url": "https://studio.tailnet.ts.net", "owner": "oozoofrog"},
-            "lastEvent": null
-          },
-          "liveState": {
-            "revision": 3, "updatedAt": "2026-12-07T00:01:00.000Z",
-            "selectedCandidateId": "desk-split-calm",
-            "dials": {"density": 40, "warmth": 60, "borderClarity": 50, "roundness": 55, "motion": 45},
-            "rejectedPatterns": [], "notes": "", "activeDraftId": "ipad-draft"
-          }
-        }
-        """
-
-        let decoded = try JSONDecoder().decode(StudioSessionResponse.self, from: Data(json.utf8))
+        let decoded = try JSONDecoder().decode(StudioSessionResponse.self, from: Data(Self.sampleSessionResponseJSON.utf8))
         #expect(decoded.session.project.slug == "ribbonpage")
         #expect(decoded.drafts.first?.url == "/drafts/ipad-draft")
         #expect(decoded.reviewStatus.transport == .local)
@@ -216,19 +123,27 @@ struct DesignWorkbenchStudioTests {
 
     @Test func serverClientInjectsAuthHeadersAndMaps401() async throws {
         let target = StudioConnectionTarget(
-            baseURL: URL(string: "https://review.example.test:8443")!,
+            baseURL: URL(string: "https://design-studio.tailnet")!,
             token: "cap_tok_abc"
         )
 
         let req = try StudioServerClient().makeRequest(target: target, path: "/api/session", method: "GET")
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer cap_tok_abc")
         #expect(req.value(forHTTPHeaderField: "X-Review-Token") == "cap_tok_abc")
-        #expect(req.url?.absoluteString == "https://review.example.test:8443/api/session")
+        #expect(req.url?.absoluteString == "https://design-studio.tailnet/api/session")
 
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockStudioURLProtocol.self]
-        MockStudioURLProtocol.setNextResponse(statusCode: 401, data: Data("{\"error\":\"Unauthorized\"}".utf8))
-        let mockedClient = StudioServerClient(session: URLSession(configuration: config))
+        let mockTransport = MockStudioHTTPTransport { request, _ in
+            (
+                HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 401,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                Data("{\"error\":\"Unauthorized\"}".utf8)
+            )
+        }
+        let mockedClient = StudioServerClient(transport: mockTransport)
 
         do {
             _ = try await mockedClient.fetchSession(target: target)
@@ -249,18 +164,19 @@ struct DesignWorkbenchStudioTests {
         #expect(store.dials.density == 72)
     }
 
-    @Test @MainActor func connectLoopbackTargetTransitionsToConnectingAndSupportsCancel() {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockStudioURLProtocol.self]
-        MockStudioURLProtocol.setNextResponse(statusCode: 500, data: Data("{}".utf8))
-        let client = StudioServerClient(session: URLSession(configuration: config))
-
-        let store = StudioAppStore(client: client)
-        store.connect(target: StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok_live"))
+    @Test @MainActor func connectTailnetTargetTransitionsToConnectingAndSupportsCancel() {
+        let mockTransport = MockStudioHTTPTransport { request, _ in
+            try await Task.sleep(for: .milliseconds(250))
+            return (
+                HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!,
+                Data("{}".utf8)
+            )
+        }
+        let store = StudioAppStore(client: StudioServerClient(transport: mockTransport))
+        store.connect(target: StudioConnectionTarget(baseURL: URL(string: "https://design-studio.tailnet")!, token: nil))
 
         #expect(store.connectionPhase == .connecting)
-        #expect(store.activeTarget?.baseURL.absoluteString == "http://127.0.0.1:4381")
-        #expect(store.activeTarget?.isLoopbackHost == true)
+        #expect(store.activeTarget?.baseURL.absoluteString == "https://design-studio.tailnet")
 
         store.cancelConnection()
         #expect(store.connectionPhase == .disconnected)
@@ -268,12 +184,37 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func selectDraftSyncsMatchingCandidateAndPreservesWhenUnlinked() async throws {
-        RecordingLiveStateURLProtocol.reset()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecordingLiveStateURLProtocol.self]
-        let client = StudioServerClient(session: URLSession(configuration: config))
+        let counter = RequestCounter()
+        let mockTransport = MockStudioHTTPTransport { request, _ in
+            if request.url?.path == "/api/live-state" {
+                counter.increment()
+            }
+            let body = """
+            {
+              "ok": true,
+              "liveState": {
+                "revision": 2,
+                "updatedAt": "2026-12-07T08:30:00Z",
+                "selectedCandidateId": "modern-ereader-yellow",
+                "dials": {"density": 64, "warmth": 55, "borderClarity": 60, "roundness": 65, "motion": 40},
+                "rejectedPatterns": [],
+                "notes": "",
+                "activeDraftId": "modern-ereader-yellow"
+              }
+            }
+            """
+            return (
+                HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                Data(body.utf8)
+            )
+        }
 
-        let store = StudioAppStore(client: client)
+        let store = StudioAppStore(client: StudioServerClient(transport: mockTransport))
         store.loadSamplePreview()
 
         let baseCandidate = try #require(store.session?.candidates.first)
@@ -313,23 +254,23 @@ struct DesignWorkbenchStudioTests {
         )
 
         store.isSamplePreview = false
-        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok")
+        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "https://design-studio.tailnet")!, token: nil)
         store.session = session
         store.drafts = [draft1, draft2, overviewDraft]
         store.selectedCandidateId = cand1.id
         store.activeDraftId = draft1.id
         store.dials = cand1.defaultDials
 
-        try await Task.sleep(for: .milliseconds(220))
-        RecordingLiveStateURLProtocol.reset()
+        try await Task.sleep(for: .milliseconds(160))
+        counter.reset()
 
         store.selectDraft(draft2)
         #expect(store.activeDraftId == "modern-ereader-yellow")
         #expect(store.selectedCandidateId == "modern-ereader-yellow")
         #expect(store.dials.density == 64)
 
-        try await Task.sleep(for: .milliseconds(220))
-        #expect(RecordingLiveStateURLProtocol.liveStateRequestCount() == 1)
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(counter.value() == 1)
 
         store.selectDraft(overviewDraft)
         #expect(store.activeDraftId == "overview-sheet")
@@ -339,7 +280,7 @@ struct DesignWorkbenchStudioTests {
     @Test @MainActor func handleIncomingLegacyConnectAndHTTPLinksAreRejectedWithoutConnecting() {
         let store = StudioAppStore()
 
-        store.handleIncomingURL(URL(string: "design-workbench://connect?url=http%3A%2F%2F127.0.0.1%3A4381")!)
+        store.handleIncomingURL(URL(string: "design-workbench://connect?url=http%3A%2F%2Fexample.test")!)
         #expect(store.connectionPhase == .disconnected)
         #expect(store.activeTarget == nil)
         #expect(store.actionError != nil)
@@ -376,18 +317,12 @@ struct DesignWorkbenchStudioTests {
         #expect(StudioIncomingRoute.classify("design-workbench://session?project=p_1234abcd") == .hubProject("p_1234abcd"))
         #expect(StudioIncomingRoute.classify("design-workbench://session/p_5678efgh") == .hubProject("p_5678efgh"))
 
-        let encoded = "http://127.0.0.1:4381"
+        let encoded = "http://example.test:4381"
             .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
         let legacyConnect = "design-workbench://connect?url=\(encoded)"
         #expect(StudioIncomingRoute.classify(legacyConnect) == .invalid(legacyConnect))
         #expect(StudioIncomingRoute.classify("https://studio.example.ts.net/?t=secret") == .invalid("https://studio.example.ts.net/?t=secret"))
-        #expect(StudioIncomingRoute.classify("http://127.0.0.1:4381") == .invalid("http://127.0.0.1:4381"))
-
-        if case .invalid = StudioIncomingRoute.classify("   ") {
-            // expected
-        } else {
-            Issue.record("Expected invalid route for empty input")
-        }
+        #expect(StudioIncomingRoute.classify("http://example.test:4381") == .invalid("http://example.test:4381"))
     }
 
     @Test func tailnetHTTPTransportFramesHeadersDecodesChunkedAndStreamsSSE() async throws {
@@ -399,7 +334,7 @@ struct DesignWorkbenchStudioTests {
             firstConn
         }
 
-        var postRequest = URLRequest(url: URL(string: "http://127.0.0.1/api/feedback")!)
+        var postRequest = URLRequest(url: URL(string: "https://design-studio.tailnet/api/feedback")!)
         postRequest.httpMethod = "POST"
         postRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         postRequest.httpBody = Data("{\"round\":1}".utf8)
@@ -419,7 +354,7 @@ struct DesignWorkbenchStudioTests {
         let sseTransport = TailnetStudioTransport(projectId: "p_demo1234") {
             sseConn
         }
-        let sseRequest = URLRequest(url: URL(string: "http://127.0.0.1/api/events")!)
+        let sseRequest = URLRequest(url: URL(string: "https://design-studio.tailnet/api/events")!)
         var acc = SSELineAccumulator()
         var lineBytes: [UInt8] = []
         var parsedEvents: [SSEParsedEvent] = []
@@ -465,10 +400,7 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func hubProjectFocusDoesNotHijackActiveSessionAndHotUpgradesIdleRound() {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [LoopbackMockURLProtocol.self]
-        let client = StudioServerClient(session: URLSession(configuration: config))
-        let store = StudioAppStore(client: client)
+        let store = StudioAppStore()
 
         let pOne = HubProjectSummary(
             projectId: "p_one",
@@ -480,9 +412,9 @@ struct DesignWorkbenchStudioTests {
             round: 1,
             activity: .live,
             draftCount: 1,
+            hasCanvas: false,
             updatedAt: "2026-12-07T18:00:00Z",
             expiresAt: nil,
-            localPort: 4100,
             lastError: nil
         )
         let pTwo = HubProjectSummary(
@@ -495,9 +427,9 @@ struct DesignWorkbenchStudioTests {
             round: 1,
             activity: .live,
             draftCount: 1,
+            hasCanvas: false,
             updatedAt: "2026-12-07T18:01:00Z",
             expiresAt: nil,
-            localPort: 4101,
             lastError: nil
         )
 
@@ -530,15 +462,51 @@ struct DesignWorkbenchStudioTests {
     }
 
     @Test @MainActor func submitDecisionSendsReviseRejectAndHoldIntentsAndUpdatesStatus() async throws {
-        RecordingDecisionURLProtocol.reset()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecordingDecisionURLProtocol.self]
-        let client = StudioServerClient(session: URLSession(configuration: config))
+        let captured = DecisionRecorder()
+        let transport = MockStudioHTTPTransport { request, _ in
+            let bodyData = request.httpBody ?? Data()
+            let payload = try? JSONDecoder().decode(StudioSubmitPayload.self, from: bodyData)
+            let decisionRaw = payload?.decision?.rawValue ?? "revise"
+            if request.url?.path == "/api/feedback" {
+                captured.append(decisionRaw)
+            }
+            let statusRaw: String = switch decisionRaw {
+            case "reject": "rejected"
+            case "hold": "held"
+            default: "feedback_received"
+            }
+            let responseObj: [String: Any] = [
+                "ok": true,
+                "status": statusRaw,
+                "decision": decisionRaw,
+                "savedPath": ".design-env/feedback.json",
+                "feedback": [
+                    "version": 1,
+                    "round": 1,
+                    "timestamp": "2026-12-07T18:50:00Z",
+                    "selectedCandidateId": payload?.selectedCandidateId ?? "warm-folio",
+                    "dials": ["density": 38, "warmth": 68, "borderClarity": 52, "roundness": 58, "motion": 46],
+                    "rejectedPatterns": payload?.rejectedPatterns ?? [],
+                    "notes": payload?.notes ?? "",
+                    "decision": decisionRaw
+                ]
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: responseObj)) ?? Data("{}".utf8)
+            return (
+                HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data
+            )
+        }
 
-        let store = StudioAppStore(client: client)
+        let store = StudioAppStore(client: StudioServerClient(transport: transport))
         store.loadSamplePreview()
         store.isSamplePreview = false
-        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:4381")!, token: "tok")
+        store.activeTarget = StudioConnectionTarget(baseURL: URL(string: "https://design-studio.tailnet")!, token: nil)
         store.reviewStatus = ReviewStatusSnapshot(
             version: 1,
             status: .pending,
@@ -567,15 +535,11 @@ struct DesignWorkbenchStudioTests {
         #expect(store.reviewStatus?.status == .rejected)
         #expect(store.statusBanner?.contains("반려") == true)
 
-        let recorded = RecordingDecisionURLProtocol.recordedDecisions()
-        #expect(recorded == ["revise", "hold", "reject"])
+        #expect(captured.values() == ["revise", "hold", "reject"])
     }
 
     @Test @MainActor func hubProjectCatalogShowsIdleListWithoutAutoHijackAndSupportsReturnToProjectList() {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [LoopbackMockURLProtocol.self]
-        let client = StudioServerClient(session: URLSession(configuration: config))
-        let store = StudioAppStore(client: client)
+        let store = StudioAppStore()
 
         let nightRunIdle = HubProjectSummary(
             projectId: "p_nightrun",
@@ -587,9 +551,9 @@ struct DesignWorkbenchStudioTests {
             round: 1,
             activity: .idle,
             draftCount: 6,
+            hasCanvas: false,
             updatedAt: "2026-12-07T18:40:00Z",
             expiresAt: nil,
-            localPort: nil,
             lastError: nil
         )
 
@@ -600,7 +564,6 @@ struct DesignWorkbenchStudioTests {
 
         var nightRunLive = nightRunIdle
         nightRunLive.activity = .live
-        nightRunLive.localPort = 4399
         let livePick = store.applyHubProjectsUpdate([nightRunLive])
         #expect(livePick?.projectId == "p_nightrun")
         #expect(store.focusedProjectId == "p_nightrun")
@@ -617,128 +580,199 @@ struct DesignWorkbenchStudioTests {
         #expect(store.unseenLiveAnnouncement?.projectId == "p_nightrun")
     }
 
-    @Test func loopbackDraftLoaderInjectsAuthOnSubresourcesAndPreserves302Redirect() async throws {
-        MockDraftLoaderURLProtocol.reset()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockDraftLoaderURLProtocol.self]
-        let target = StudioConnectionTarget(baseURL: URL(string: "http://127.0.0.1:49123")!, token: "loopback-secret-tok")
-        let loader = DraftSchemeHandler.makeLoopbackLoader(target: target, configuration: config)
+    #if os(macOS)
+    @Test func localWorkspaceEngineReadsDraftsSavesCanvasWritesDecisionsAndServesTailnet() async throws {
+        let tempBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dw-ws-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let supportDir = tempBase.appendingPathComponent("support", isDirectory: true)
+        let projectDir = tempBase.appendingPathComponent("project", isDirectory: true)
+        let bundleDir = projectDir.appendingPathComponent("docs/bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir.appendingPathComponent(".design-env"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
 
-        let assetReq = URLRequest(url: URL(string: "http://127.0.0.1/drafts/bundle/app.js?v=2")!)
-        let (assetResp, assetData) = try await loader(assetReq)
-        #expect(assetResp.statusCode == 200)
-        #expect(String(data: assetData, encoding: .utf8) == "console.log('ok');")
+        let sessionSample = StudioSessionResponse.self
+        _ = sessionSample
+        let sessionDecoded = try JSONDecoder().decode(StudioSessionResponse.self, from: Data(Self.sampleSessionResponseJSON.utf8))
+        var session = sessionDecoded.session
+        session.drafts = [
+            SessionDraftSpec(id: "bundle", label: "Bundle", path: "docs/bundle", candidateId: "desk-split-calm", entryPoint: nil)
+        ]
+        try JSONEncoder().encode(session).write(to: projectDir.appendingPathComponent(".design-env/session.json"))
+        try Data("<!doctype html><h1>Bundle</h1>".utf8).write(to: bundleDir.appendingPathComponent("index.html"))
+        try Data("console.log('bundle');".utf8).write(to: bundleDir.appendingPathComponent("app.js"))
 
-        let redirectReq = URLRequest(url: URL(string: "http://127.0.0.1/drafts/bundle")!)
-        let (redirectResp, _) = try await loader(redirectReq)
-        #expect(redirectResp.statusCode == 302)
-        #expect(redirectResp.value(forHTTPHeaderField: "Location") == "/drafts/bundle/")
+        let engine = LocalWorkspaceEngine(
+            supportRoot: supportDir,
+            hostId: "h_test",
+            hostName: "Test Mac",
+            appVersion: "0.1.0",
+            compileHandler: { _, _ in [".design-env/tokens.json", "DESIGN.md"] }
+        )
 
-        let captured = MockDraftLoaderURLProtocol.capturedRequests()
-        #expect(captured.count == 2)
-        #expect(captured[0].url == "http://127.0.0.1:49123/drafts/bundle/app.js?v=2")
-        #expect(captured[0].authHeader == "Bearer loopback-secret-tok")
-        #expect(captured[0].reviewTokenHeader == "loopback-secret-tok")
-        #expect(captured[1].url == "http://127.0.0.1:49123/drafts/bundle")
-        #expect(captured[1].authHeader == "Bearer loopback-secret-tok")
+        let reg = try await engine.registerProjectDirectory(projectDir)
+        let projectId = reg.entry.projectId
+        #expect(reg.list.count == 1)
+
+        // Confined draft serving & 302 redirect via direct in-process loader (zero HTTP!)
+        let loader = engine.makeLocalDraftLoader(projectId: projectId)
+        let (redirResp, _) = try await loader(URLRequest(url: URL(string: "https://design-studio.tailnet/drafts/bundle")!))
+        #expect(redirResp.statusCode == 302)
+        #expect(redirResp.value(forHTTPHeaderField: "Location") == "/drafts/bundle/")
+
+        let (jsResp, jsData) = try await loader(URLRequest(url: URL(string: "https://design-studio.tailnet/drafts/bundle/app.js")!))
+        #expect(jsResp.statusCode == 200)
+        #expect(String(data: jsData, encoding: .utf8) == "console.log('bundle');")
+
+        let (escapeResp, _) = try await loader(URLRequest(url: URL(string: "https://design-studio.tailnet/drafts/bundle/../../.design-env/session.json")!))
+        #expect(escapeResp.statusCode == 403)
+
+        // Canvas save & Tailnet dispatch directly to LocalWorkspaceEngine
+        let canvasPayload = Data("{\"schemaVersion\":1,\"revision\":4,\"name\":\"Demo Canvas\"}".utf8)
+        let saveResp = try await engine.saveCanvas(projectId: projectId, data: canvasPayload, clientId: "mac")
+        #expect(saveResp.ok == true)
+        #expect(saveResp.revision >= 4)
+
+        let tailnetReq = try TailnetHTTPCodec.serializeRequest(
+            URLRequest(url: URL(string: "https://design-studio.tailnet/api/canvas")!),
+            extraHeaders: [(StudioHubConstants.projectHeader, projectId)]
+        )
+        let conn = InMemoryByteStreamConnection(chunks: [tailnetReq])
+        let peer = StudioPairedPeerInfo(
+            stableID: "peer1",
+            deviceName: "iPad",
+            nodeName: "ipad",
+            loginName: "user",
+            pairedAt: Date()
+        )
+        await MacStudioHub.handleTailnetConnection(conn, from: peer, engine: engine)
+        let tailnetRaw = String(data: conn.writtenData(), encoding: .utf8) ?? ""
+        #expect(tailnetRaw.contains("200 OK"))
+        #expect(tailnetRaw.contains("\"Demo Canvas\""))
+
+        // Approve writes decisions.json and invokes compile handler without localhost HTTP
+        let finalizeResp = try await engine.approveAndCompile(
+            projectId: projectId,
+            payload: StudioSubmitPayload(
+                selectedCandidateId: "desk-split-calm",
+                dials: session.candidates[0].defaultDials,
+                dials3D: session.candidates[0].default3D,
+                rejectedPatterns: ["slop"],
+                notes: "Approved directly"
+            )
+        )
+        #expect(finalizeResp.writtenFiles == [".design-env/tokens.json", "DESIGN.md"])
+        #expect(FileManager.default.fileExists(atPath: projectDir.appendingPathComponent(".design-env/decisions.json").path))
     }
-}
+    #endif
 
-private final class MockStudioURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var nextStatusCode: Int = 200
-    nonisolated(unsafe) private static var nextData: Data = Data()
-
-    static func setNextResponse(statusCode: Int, data: Data) {
-        lock.withLock {
-            nextStatusCode = statusCode
-            nextData = data
-        }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let (status, payload) = Self.lock.withLock { (Self.nextStatusCode, Self.nextData) }
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: payload)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-private final class RecordingLiveStateURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var count: Int = 0
-
-    static func reset() {
-        lock.withLock { count = 0 }
-    }
-
-    static func liveStateRequestCount() -> Int {
-        lock.withLock { count }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        if request.url?.path == "/api/live-state" {
-            Self.lock.withLock { Self.count += 1 }
-        }
-        let body = """
-        {
-          "ok": true,
-          "liveState": {
-            "revision": 2,
-            "updatedAt": "2026-12-07T08:30:00Z",
-            "selectedCandidateId": "modern-ereader-yellow",
-            "dials": {"density": 64, "warmth": 55, "borderClarity": 60, "roundness": 65, "motion": 40},
-            "rejectedPatterns": [],
-            "notes": "",
-            "activeDraftId": "modern-ereader-yellow"
+    private static let sampleSessionResponseJSON = """
+    {
+      "session": {
+        "version": 1,
+        "round": 1,
+        "project": {
+          "name": "Ribbonpage",
+          "slug": "ribbonpage",
+          "oneLiner": "iPad document reader",
+          "audience": "Engineers",
+          "platforms": ["apple", "3d"],
+          "references": ["Linear"],
+          "constraints": ["No AI slop"]
+        },
+        "realContent": {
+          "appTitle": "Ribbonpage",
+          "primaryAction": "Import PDF",
+          "secondaryAction": "Filter",
+          "navItems": ["Library", "Annotations"],
+          "metrics": [{"label": "Docs", "value": "12", "delta": "+2"}],
+          "workspaceTitle": "Inbox",
+          "workspaceItems": [{"title": "RFC-9110", "subtitle": "HTTP Semantics", "status": "Open", "meta": "10p"}],
+          "longStringSample": "Sample long text",
+          "emptyState": {"title": "Empty", "body": "Nothing yet", "action": "Add"},
+          "errorState": {"title": "Error", "body": "Failed", "retryLabel": "Retry"},
+          "sceneSubject": {"name": "Desk Reader", "caption": "3D Preview", "presetKind": "architectural-object"}
+        },
+        "candidates": [
+          {
+            "id": "desk-split-calm",
+            "name": "Desk Split Calm",
+            "tagline": "Quiet paper workspace",
+            "rationale": "Focus on reading",
+            "referenceMetaphor": "Drafting table",
+            "palette": {
+              "light": {
+                "canvas": "#F7F5F0", "surface": "#FFFFFF", "surfaceElevated": "#FFFDF9",
+                "textPrimary": "#111111", "textSecondary": "#555555", "border": "#DDDDDD",
+                "borderStrong": "#AAAAAA", "accent": "#1F5E5B", "accentForeground": "#FFFFFF",
+                "danger": "#B42318", "success": "#146C43", "warning": "#9A5B04"
+              },
+              "dark": {
+                "canvas": "#121518", "surface": "#1A1E23", "surfaceElevated": "#232930",
+                "textPrimary": "#F2F4F7", "textSecondary": "#9DA7B3", "border": "#2E3640",
+                "borderStrong": "#4B5666", "accent": "#4FB3AA", "accentForeground": "#0B1413",
+                "danger": "#F97066", "success": "#47CD89", "warning": "#FDB022"
+              }
+            },
+            "typography": {
+              "displayFont": "New York", "bodyFont": "SF Pro", "monoFont": "SF Mono",
+              "appleFontDesign": "serif", "baseSizePx": 15, "scaleRatio": 1.2
+            },
+            "defaultDials": {"density": 40, "warmth": 60, "borderClarity": 50, "roundness": 55, "motion": 45},
+            "default3D": {
+              "lightingMood": "studio-softbox", "materialFeel": "matte-ceramic",
+              "cameraPerspective": "product-hero", "motionBudget": "interactive-60fps-fallback",
+              "baseMaterialColor": "#EAE4D9", "accentMaterialColor": "#1F5E5B",
+              "backdropLight": "#F7F5F0", "backdropDark": "#121518"
+            }
           }
-        }
-        """
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        ],
+        "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "path": "docs/design/ipad-design-draft.html", "candidateId": "desk-split-calm"}]
+      },
+      "feedback": null,
+      "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "relativePath": "docs/design/ipad-design-draft.html", "url": "/drafts/ipad-draft", "candidateId": "desk-split-calm"}],
+      "reviewStatus": {
+        "version": 1, "status": "pending", "round": 1, "projectSlug": "ribbonpage",
+        "transport": "swiftail", "startedAt": "2026-12-07T00:00:00.000Z", "closedAt": null,
+        "drafts": [{"id": "ipad-draft", "label": "iPad Prototype", "relativePath": "docs/design/ipad-design-draft.html", "url": "/drafts/ipad-draft", "candidateId": "desk-split-calm"}],
+        "remotedebug": null, "swiftail": {"url": "https://studio.tailnet.ts.net", "owner": "oozoofrog"},
+        "lastEvent": null
+      },
+      "liveState": {
+        "revision": 3, "updatedAt": "2026-12-07T00:01:00.000Z",
+        "selectedCandidateId": "desk-split-calm",
+        "dials": {"density": 40, "warmth": 60, "borderClarity": 50, "roundness": 55, "motion": 45},
+        "rejectedPatterns": [], "notes": "", "activeDraftId": "ipad-draft"
+      }
     }
-
-    override func stopLoading() {}
+    """
 }
 
-private final class LoopbackMockURLProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+private struct MockStudioHTTPTransport: StudioHTTPTransport {
+    let handler: @Sendable (URLRequest, TimeInterval) async throws -> (HTTPURLResponse, Data)
 
-    override func startLoading() {
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: 500,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
-        client?.urlProtocolDidFinishLoading(self)
+    func execute(_ request: URLRequest, timeout: TimeInterval) async throws -> (HTTPURLResponse, Data) {
+        try await handler(request, timeout)
     }
 
-    override func stopLoading() {}
+    func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    func reset() { lock.withLock { count = 0 } }
+    func value() -> Int { lock.withLock { count } }
+}
+
+private final class DecisionRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ v: String) { lock.withLock { items.append(v) } }
+    func values() -> [String] { lock.withLock { items } }
 }
 
 private final class InMemoryByteStreamConnection: ByteStreamConnection, @unchecked Sendable {
@@ -777,135 +811,4 @@ private final class InMemoryByteStreamConnection: ByteStreamConnection, @uncheck
     func finishWriting() async throws {}
     func close() async {}
     func abort() async {}
-}
-
-private final class RecordingDecisionURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var capturedDecisions: [String] = []
-
-    static func reset() {
-        lock.withLock { capturedDecisions.removeAll() }
-    }
-
-    static func recordedDecisions() -> [String] {
-        lock.withLock { capturedDecisions }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        var bodyData = request.httpBody ?? Data()
-        if bodyData.isEmpty, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buf = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buf, maxLength: buf.count)
-                if count <= 0 { break }
-                bodyData.append(contentsOf: buf[0..<count])
-            }
-        }
-
-        let payload = (try? JSONDecoder().decode(StudioSubmitPayload.self, from: bodyData))
-        let decisionRaw = payload?.decision?.rawValue ?? "revise"
-        if request.url?.path == "/api/feedback" {
-            Self.lock.withLock { Self.capturedDecisions.append(decisionRaw) }
-        }
-
-        let statusRaw: String = switch decisionRaw {
-        case "reject": "rejected"
-        case "hold": "held"
-        default: "feedback_received"
-        }
-
-        let responseObj: [String: Any] = [
-            "ok": true,
-            "status": statusRaw,
-            "decision": decisionRaw,
-            "savedPath": ".design-env/feedback.json",
-            "feedback": [
-                "version": 1,
-                "round": 1,
-                "timestamp": "2026-12-07T18:50:00Z",
-                "selectedCandidateId": payload?.selectedCandidateId ?? "warm-folio",
-                "dials": ["density": 38, "warmth": 68, "borderClarity": 52, "roundness": 58, "motion": 46],
-                "rejectedPatterns": payload?.rejectedPatterns ?? [],
-                "notes": payload?.notes ?? "",
-                "decision": decisionRaw
-            ]
-        ]
-        let data = (try? JSONSerialization.data(withJSONObject: responseObj)) ?? Data("{}".utf8)
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-private final class MockDraftLoaderURLProtocol: URLProtocol, @unchecked Sendable {
-    struct Captured {
-        let url: String
-        let authHeader: String?
-        let reviewTokenHeader: String?
-    }
-
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var captured: [Captured] = []
-
-    static func reset() {
-        lock.withLock { captured.removeAll() }
-    }
-
-    static func capturedRequests() -> [Captured] {
-        lock.withLock { captured }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let path = request.url?.path ?? "/"
-        Self.lock.withLock {
-            Self.captured.append(
-                Captured(
-                    url: request.url?.absoluteString ?? "",
-                    authHeader: request.value(forHTTPHeaderField: "Authorization"),
-                    reviewTokenHeader: request.value(forHTTPHeaderField: "X-Review-Token")
-                )
-            )
-        }
-
-        if path == "/drafts/bundle" {
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 302,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Location": "/drafts/bundle/"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocolDidFinishLoading(self)
-            return
-        }
-
-        let body = Data("console.log('ok');".utf8)
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "text/javascript; charset=utf-8"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

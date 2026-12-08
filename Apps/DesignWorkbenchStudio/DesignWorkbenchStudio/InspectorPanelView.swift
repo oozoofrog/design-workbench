@@ -199,7 +199,7 @@ struct InspectorPanelView: View {
     private var decisionActionsSection: some View {
         VStack(spacing: 10) {
             if store.isSamplePreview {
-                Text("샘플 미리보기 모드입니다. 실제 리뷰 서버에 연결하면 결정을 전송할 수 있습니다.")
+                Text("샘플 미리보기 모드입니다. 프로젝트 폴더나 캔버스를 열면 바로 결정을 저장할 수 있습니다.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

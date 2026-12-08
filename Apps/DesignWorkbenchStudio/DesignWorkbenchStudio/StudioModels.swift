@@ -415,18 +415,25 @@ struct StudioSSEDecision: Codable, Sendable, Equatable {
     var liveState: StudioLiveState
 }
 
-/// Internal loopback connection target for the embedded Mac Hub review server.
+struct StudioSSECanvasUpdated: Codable, Sendable, Equatable {
+    var revision: Int?
+    var updatedAt: String
+    var clientId: String?
+}
+
+struct StudioCanvasSaveResponse: Codable, Sendable, Equatable {
+    var ok: Bool
+    var revision: Int
+    var savedPath: String
+}
+
+/// Identifies a connected project session in Design Studio (in-process on Mac, or paired Mac over Swiftail on iOS).
 struct StudioConnectionTarget: Sendable, Equatable, Hashable {
     let baseURL: URL
     let token: String?
 
     var canonicalKey: String {
         baseURL.absoluteString
-    }
-
-    var isLoopbackHost: Bool {
-        guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return false }
-        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 }
 

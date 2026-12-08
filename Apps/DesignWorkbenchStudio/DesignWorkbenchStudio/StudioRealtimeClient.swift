@@ -6,58 +6,22 @@ protocol StudioHTTPTransport: Sendable {
     func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error>
 }
 
-struct URLSessionStudioTransport: StudioHTTPTransport {
-    private let session: URLSession
-
-    init(session: URLSession? = nil) {
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.requestCachePolicy = .reloadIgnoringLocalCacheData
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 0
-            self.session = URLSession(configuration: config)
-        }
-    }
-
+private struct UnpairedStudioTransport: StudioHTTPTransport {
     func execute(_ request: URLRequest, timeout: TimeInterval) async throws -> (HTTPURLResponse, Data) {
-        var req = request
-        req.timeoutInterval = timeout
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw StudioAPIError.invalidURL
-        }
-        return (http, data)
+        throw StudioAPIError.unreachableHost(
+            url: request.url?.absoluteString ?? "local-workspace",
+            underlying: "Mac Design Studio와 연결되지 않았습니다."
+        )
     }
 
     func streamBytes(_ request: URLRequest) -> AsyncThrowingStream<UInt8, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let (bytes, response) = try await session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw StudioAPIError.invalidURL
-                    }
-                    if http.statusCode == 401 {
-                        throw StudioAPIError.unauthorized
-                    }
-                    guard (200 ..< 300).contains(http.statusCode) else {
-                        throw StudioAPIError.httpError(
-                            statusCode: http.statusCode,
-                            message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-                        )
-                    }
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        continuation.yield(byte)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.finish(
+                throwing: StudioAPIError.unreachableHost(
+                    url: request.url?.absoluteString ?? "local-workspace",
+                    underlying: "Mac Design Studio와 연결되지 않았습니다."
+                )
+            )
         }
     }
 }
@@ -210,6 +174,7 @@ enum StudioSSEEvent: Sendable {
     case liveState(StudioLiveState)
     case sessionUpdated(StudioSessionResponse)
     case draftUpdated(StudioSSEDraftUpdated)
+    case canvasUpdated(StudioSSECanvasUpdated)
     case decision(StudioSSEDecision)
 }
 
@@ -223,15 +188,15 @@ enum StudioAPIError: LocalizedError, Sendable, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            "Review server URL is invalid."
+            "Workspace route URL is invalid."
         case .unauthorized:
-            "Unauthorized capability token (HTTP 401). Re-pair this device with the Mac Design Studio Hub."
+            "Unauthorized peer connection (HTTP 401). Re-pair this device with Mac Design Studio."
         case let .unreachableHost(url, underlying):
-            "검토 서버(\(url))에 연결할 수 없습니다: \(underlying)"
+            "Mac Design Studio(\(url))에 연결할 수 없습니다: \(underlying)"
         case let .httpError(statusCode, message):
-            "Server error (HTTP \(statusCode)): \(message)"
+            "Sync error (HTTP \(statusCode)): \(message)"
         case let .decodingError(detail):
-            "Invalid server response format: \(detail)"
+            "Invalid workspace payload format: \(detail)"
         }
     }
 }
@@ -239,11 +204,7 @@ enum StudioAPIError: LocalizedError, Sendable, Equatable {
 struct StudioServerClient: Sendable {
     private let transport: any StudioHTTPTransport
 
-    init(session: URLSession? = nil) {
-        self.transport = URLSessionStudioTransport(session: session)
-    }
-
-    init(transport: any StudioHTTPTransport) {
+    init(transport: any StudioHTTPTransport = UnpairedStudioTransport()) {
         self.transport = transport
     }
 
@@ -259,27 +220,37 @@ struct StudioServerClient: Sendable {
             if urlError.code == .cancelled {
                 throw CancellationError()
             }
-            let unreachableCodes: Set<URLError.Code> = [
-                .timedOut,
-                .cannotFindHost,
-                .cannotConnectToHost,
-                .networkConnectionLost,
-                .dnsLookupFailed,
-                .notConnectedToInternet,
-            ]
-            if unreachableCodes.contains(urlError.code) {
-                throw StudioAPIError.unreachableHost(
-                    url: target.baseURL.absoluteString,
-                    underlying: urlError.localizedDescription
-                )
-            }
-            throw urlError
+            throw StudioAPIError.unreachableHost(
+                url: target.baseURL.absoluteString,
+                underlying: urlError.localizedDescription
+            )
         } catch let pairingError as StudioClientPairingError {
             throw StudioAPIError.unreachableHost(
                 url: target.baseURL.absoluteString,
                 underlying: pairingError.localizedDescription
             )
         }
+    }
+
+    func fetchCanvas(target: StudioConnectionTarget) async throws -> Data {
+        let request = try makeRequest(target: target, path: "/api/canvas", method: "GET")
+        let (response, data) = try await transport.execute(request, timeout: 15)
+        try validateHTTPResponse(response, data: data)
+        return data
+    }
+
+    func putCanvas(
+        target: StudioConnectionTarget,
+        canvasData: Data,
+        clientId: String
+    ) async throws -> StudioCanvasSaveResponse {
+        var request = try makeRequest(target: target, path: "/api/canvas", method: "PUT")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(clientId, forHTTPHeaderField: "X-DW-Client-Id")
+        request.httpBody = canvasData
+        let (response, data) = try await transport.execute(request, timeout: 15)
+        try validateHTTPResponse(response, data: data)
+        return try decodeJSON(StudioCanvasSaveResponse.self, from: data)
     }
 
     func postLiveState(
@@ -314,7 +285,7 @@ struct StudioServerClient: Sendable {
         var request = try makeRequest(target: target, path: "/api/finalize", method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(payload)
-        let (response, data) = try await transport.execute(request, timeout: 15)
+        let (response, data) = try await transport.execute(request, timeout: 30)
         try validateHTTPResponse(response, data: data)
         return try decodeJSON(StudioFinalizeResponse.self, from: data)
     }
@@ -328,7 +299,6 @@ struct StudioServerClient: Sendable {
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let bytes = transport.streamBytes(request)
 
-                    // Accumulate raw UTF-8 bytes by 0x0A so empty SSE frame delimiter lines are preserved.
                     var lineBuffer: [UInt8] = []
                     var accumulator = SSELineAccumulator()
 
@@ -392,17 +362,9 @@ struct StudioServerClient: Sendable {
         private var lastByteAt = ContinuousClock.now
         private(set) var timedOut = false
 
-        func touch() {
-            lock.withLock { lastByteAt = .now }
-        }
-
-        func markTimedOut() {
-            lock.withLock { timedOut = true }
-        }
-
-        func ageSeconds() -> Duration {
-            lock.withLock { ContinuousClock.now - lastByteAt }
-        }
+        func touch() { lock.withLock { lastByteAt = .now } }
+        func markTimedOut() { lock.withLock { timedOut = true } }
+        func ageSeconds() -> Duration { lock.withLock { ContinuousClock.now - lastByteAt } }
     }
 
     func makeRequest(
@@ -460,6 +422,8 @@ struct StudioServerClient: Sendable {
             return .sessionUpdated(try decodeJSON(StudioSessionResponse.self, from: data))
         case "draft_updated":
             return .draftUpdated(try decodeJSON(StudioSSEDraftUpdated.self, from: data))
+        case "canvas_updated":
+            return .canvasUpdated(try decodeJSON(StudioSSECanvasUpdated.self, from: data))
         case "decision":
             return .decision(try decodeJSON(StudioSSEDecision.self, from: data))
         default:

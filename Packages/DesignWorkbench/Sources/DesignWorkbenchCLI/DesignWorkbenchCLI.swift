@@ -24,13 +24,14 @@ func writeStderr(_ text: String) {
 
 func printHelp() {
     writeStdout("""
-    design-workbench \(designWorkbenchVersion) — Co-design skill, native review server, compiler & deterministic linter
+    design-workbench \(designWorkbenchVersion) — Native Design Studio CLI, compiler & deterministic linter
 
     Usage:
       design-workbench init [--project <dir>] [--example] [--no-hub]
-      design-workbench review [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-      design-workbench studio [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-      design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--ttl <minutes>] [--json]
+      design-workbench open [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+      design-workbench studio [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+      design-workbench review [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+      design-workbench hub [register|list|status] [--project <dir>] [--draft <paths...>] [--json]
       design-workbench compile [--project <dir>]
       design-workbench sync-check [--project <dir>]
       design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -38,13 +39,12 @@ func printHelp() {
       design-workbench --version
       design-workbench --help
 
-    Remote review uses the Design Studio Mac Hub (1-time Swiftail pairing) as the sole transport.
-    The review server binds 127.0.0.1 only and is reached through the Hub deep link
-    design-workbench://session?project=<projectId>.
+    Design Studio operates directly on project files with zero localhost HTTP servers.
+    Paired iPhone/iPad devices sync directly with Mac Design Studio via 1-time Swiftail pairing.
     """)
 }
 
-// MARK: - Flag parsing (src/cli.ts parity)
+// MARK: - Flag parsing
 
 func parseFlag(_ args: [String], _ flag: String) -> String? {
     guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
@@ -69,7 +69,7 @@ func parseMultiFlag(_ args: [String], _ flag: String) -> [String] {
     return values
 }
 
-/// `Number.parseInt(value, 10)` parity (leading whitespace, optional sign, leading digits).
+/// `Number.parseInt(value, 10)` parity.
 func jsParseInt(_ raw: String) -> Int? {
     let trimmed = raw.drop { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
     var chars = Substring(trimmed)
@@ -83,48 +83,23 @@ func jsParseInt(_ raw: String) -> Int? {
     return sign * value
 }
 
-func parsePortFlag(_ args: [String]) throws -> UInt16 {
-    guard let portArg = parseFlag(args, "--port") else { return 0 }
-    guard let port = jsParseInt(portArg), port >= 0, port <= 65535 else {
-        throw CLIError("Invalid --port value: \(portArg)")
-    }
-    return UInt16(port)
-}
-
-func parseTtlFlag(_ args: [String], default defaultValue: Double = 120) throws -> Double {
-    guard let ttlArg = parseFlag(args, "--ttl") else { return defaultValue }
-    let trimmed = ttlArg.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let ttl = Double(trimmed), ttl.isFinite, ttl > 0 else {
-        throw CLIError("Invalid --ttl value (expected positive minutes): \(ttlArg)")
-    }
-    return ttl
-}
-
-/// Legacy transports/flags removed in the native core. Each exits 1 with an actionable message.
 func rejectRemovedFlags(_ args: [String]) throws {
-    let pairing =
-        "Mac Studio Hub 1-time pairing is the sole remote transport: launch Design Studio.app on this Mac, pair your iPhone/iPad once, then run `design-workbench review --project <dir>` and open design-workbench://session?project=<projectId> (the Hub forwards to the loopback-only review server)."
+    let explanation =
+        "Internal HTTP servers and tunnels were removed; Design Studio reads project files directly and syncs to paired iPhone/iPad devices via 1-time Swiftail pairing. Use `design-workbench open --project <dir>` (aliases: `studio`, `review`)."
     let removed: [(String, String)] = [
+        ("--port", "--port was removed (Design Studio no longer runs a localhost HTTP server)."),
+        ("--token", "--token was removed (no per-session HTTP capability tokens needed)."),
+        ("--ttl", "--ttl was removed (projects persist cleanly in the Mac catalog without expiring)."),
         ("--remote", "--remote (public tunnel / LAN review URL) was removed."),
-        ("--push-app-link", "--push-app-link was removed; the Hub catalog delivers the Studio deep link to paired devices."),
-        ("--app-review-url", "--app-review-url was removed; RemoteDebug review cards always carry the Hub deep link."),
-        ("--swiftail-hostname", "--swiftail-hostname was removed; Swiftail runs inside the Mac Studio Hub."),
-        ("--swiftail-timeout", "--swiftail-timeout was removed; Swiftail runs inside the Mac Studio Hub."),
+        ("--transport", "--transport was removed (Design Studio reads local files directly and syncs via Swiftail)."),
+        ("--push-app-link", "--push-app-link was removed; the Design Studio catalog exposes projects directly."),
+        ("--app-review-url", "--app-review-url was removed."),
+        ("--swiftail-hostname", "--swiftail-hostname was removed; Swiftail runs inside Design Studio.app."),
+        ("--swiftail-timeout", "--swiftail-timeout was removed; Swiftail runs inside Design Studio.app."),
+        ("--wake", "--wake was removed; projects open directly without spawning background HTTP servers."),
     ]
     for (flag, message) in removed where args.contains(flag) {
-        throw CLIError("\(message) \(pairing)")
-    }
-    if let raw = parseFlag(args, "--transport") {
-        switch raw {
-        case "hub", "local", "auto":
-            break
-        case "cloudflared", "lan", "swiftail":
-            throw CLIError("--transport \(raw) was removed (no tunnels, LAN listeners, or standalone Swiftail bridge). \(pairing)")
-        default:
-            throw CLIError("Invalid --transport \"\(raw)\" (expected hub|local|auto). \(pairing)")
-        }
-    } else if args.contains("--transport") {
-        throw CLIError("Missing --transport value (expected hub|local|auto).")
+        throw CLIError("\(message) \(explanation)")
     }
 }
 
@@ -135,41 +110,6 @@ func prettyJSON(_ value: JSONValue) -> String {
 func prettyJSON<T: Encodable>(_ value: T) -> String {
     prettyJSON((try? JSONValue(encoding: value)) ?? .null)
 }
-
-// MARK: - Signal handling
-
-final class SignalTrap: @unchecked Sendable {
-    private var sources: [DispatchSourceSignal] = []
-    private let queue = DispatchQueue(label: "design-workbench.signals")
-
-    /// Ignores default disposition for SIGINT/SIGTERM and runs `handler` once on the first signal.
-    func install(_ handler: @escaping @Sendable (Int32) -> Void) {
-        let fired = Atomic()
-        for sig in [SIGINT, SIGTERM] {
-            signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
-            source.setEventHandler {
-                if fired.claim() { handler(sig) }
-            }
-            source.resume()
-            sources.append(source)
-        }
-    }
-
-    final class Atomic: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-        func claim() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if done { return false }
-            done = true
-            return true
-        }
-    }
-}
-
-let signalTrap = SignalTrap()
 
 // MARK: - Commands
 
@@ -186,56 +126,124 @@ func runInit(_ args: [String], projectDir: String) async throws {
         writeStdout("Initialized starter session at \(sessionPath)")
     }
     if !args.contains("--no-hub") && ProcessInfo.processInfo.environment["DESIGN_WORKBENCH_NO_HUB"] != "1" {
-        _ = try? HubClient.upsertPersistedHubProject(projectDir: projectDir)
-        if let conn = await HubClient.probeMacHub() {
-            _ = await HubClient.reloadMacHubProjects(conn)
-        }
+        _ = try? ProjectCatalogStore.registerProject(projectDir: projectDir)
     }
 }
 
-func runReview(_ args: [String], projectDir: String) async throws -> Never {
+func runOpen(_ args: [String], projectDir: String) async throws -> Never {
     try rejectRemovedFlags(args)
-    let port = try parsePortFlag(args)
-    let ttlMinutes = try parseTtlFlag(args)
     let drafts = parseMultiFlag(args, "--draft")
-    let token = parseFlag(args, "--token")
     let waitMode = args.contains("--wait")
+    let noOpen = args.contains("--no-open") || ProcessInfo.processInfo.environment["DESIGN_WORKBENCH_NO_OPEN"] == "1"
+    let noHub = args.contains("--no-hub") || ProcessInfo.processInfo.environment["DESIGN_WORKBENCH_NO_HUB"] == "1"
     let asJson = args.contains("--json")
-    let transportFlag = parseFlag(args, "--transport")
-    let noHub = args.contains("--no-hub")
+    let timeoutSec = parseFlag(args, "--timeout").flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
-    let runner = try await ReviewSessionRunner.start(ReviewSessionOptions(
-        projectDir: projectDir, drafts: drafts, port: port, ttlMinutes: ttlMinutes, token: token, noHub: noHub,
-        remotedebug: args.contains("--remotedebug"), rdProject: parseFlag(args, "--rd-project"),
-        rdBin: parseFlag(args, "--rd-bin"), requireHub: transportFlag == "hub",
-        onWarning: { writeStderr($0) }))
+    let absProject = DWPath.resolve(projectDir)
+    let sessionPath = DWPath.join(absProject, ".design-env", "session.json")
+    let session: SessionSpec
+    switch try SchemaValidator.load(sessionPath, validator: SchemaValidator.validateSessionSpec) {
+    case .success(let spec):
+        session = spec
+    case .failure(let failure):
+        throw CLIError("Invalid \(sessionPath):\n\(failure.description)")
+    }
 
-    signalTrap.install { _ in
-        Task {
-            await runner.close()
+    let mounted = try DraftMounting.resolveMountedDrafts(
+        projectDir: absProject,
+        sessionDrafts: session.drafts,
+        cliDraftArgs: drafts.isEmpty ? nil : drafts
+    )
+
+    let entry: PersistedHubProjectEntry? = if !noHub {
+        try ProjectCatalogStore.registerProject(
+            projectDir: absProject,
+            draftPaths: drafts,
+            cliBinPath: ProjectCatalogStore.resolveSelfCliPath(),
+            strict: true
+        )
+    } else {
+        nil
+    }
+
+    let projectId = entry?.projectId ?? ProjectCatalogStore.computeProjectId(absProject)
+    let appUrl = ProjectCatalogStore.sessionDeepLink(projectId: projectId)
+
+    if !noOpen {
+        _ = try? await ProcessRunner.run("/usr/bin/open", ["-a", "Design Studio", appUrl], timeout: 5)
+    }
+
+    let summary = """
+    Design Workbench Studio Project Ready
+      Project:    \(session.project.name) (\(projectId))
+      Path:       \(absProject)
+      Round:      \(session.round)
+      Drafts:     \(mounted.count) mounted
+      App Link:   \(appUrl)
+    """
+
+    if waitMode {
+        if !asJson {
+            writeStderr(summary)
+        }
+        let duration: Duration? = timeoutSec.map { .seconds($0) }
+        let outcome = try await ProjectDecisionWatcher.waitForDecision(
+            projectDir: absProject,
+            timeout: duration,
+            onArmed: { writeStderr("Waiting for decision in \(absProject)/.design-env/...") }
+        )
+        switch outcome {
+        case let .decided(status, decision, filePath):
+            if !noHub {
+                _ = try? ProjectCatalogStore.registerProject(
+                    projectDir: absProject,
+                    draftPaths: drafts,
+                    statusOverride: status
+                )
+            }
+            if asJson {
+                let payload = JSONValue.object([
+                    "ok": .bool(true),
+                    "projectId": .string(projectId),
+                    "appUrl": .string(appUrl),
+                    "status": .string(status.rawValue),
+                    "decision": .string(decision),
+                    "savedPath": .string(filePath),
+                ])
+                writeStdout(prettyJSON(payload))
+            } else {
+                writeStdout("Decision recorded: \(decision) (\(status.rawValue)) -> \(filePath)")
+            }
             exit(0)
+        case .timedOut:
+            if asJson {
+                let payload = JSONValue.object([
+                    "ok": .bool(false),
+                    "projectId": .string(projectId),
+                    "appUrl": .string(appUrl),
+                    "status": .string("timed_out"),
+                ])
+                writeStdout(prettyJSON(payload))
+            } else {
+                writeStderr("Timed out waiting for decision in \(absProject)/.design-env/")
+            }
+            exit(1)
         }
     }
 
-    if waitMode {
-        writeStderr(await runner.summary())
-        let outcome = await runner.waitForDecision()
-        try? await Task.sleep(for: .milliseconds(150))
-        await runner.close()
-        var payload = await runner.jsonPayload().objectValue ?? [:]
-        payload["ok"] = .bool(outcome.status != .expired)
-        payload["status"] = .string(outcome.status.rawValue)
-        payload["outcome"] = (try? JSONValue(encoding: outcome)) ?? .null
-        writeStdout(prettyJSON(JSONValue.object(payload)))
-        exit(outcome.status == .expired ? 1 : 0)
-    }
-
     if asJson {
-        writeStdout(prettyJSON(await runner.jsonPayload()))
+        let payload = JSONValue.object([
+            "ok": .bool(true),
+            "projectId": .string(projectId),
+            "projectDir": .string(absProject),
+            "round": .number(Double(session.round)),
+            "draftCount": .number(Double(mounted.count)),
+            "appUrl": .string(appUrl),
+        ])
+        writeStdout(prettyJSON(payload))
     } else {
-        writeStdout(await runner.summary())
+        writeStdout(summary)
     }
-    await runner.waitUntilClosed()
     exit(0)
 }
 
@@ -246,88 +254,47 @@ func runHub(_ args: [String], projectDir: String) async throws {
 
     switch sub {
     case "list", "status":
-        let projects = HubClient.readPersistedHubProjects()
-        let conn = await HubClient.probeMacHub()
+        let projects = ProjectCatalogStore.readCatalog()
         if asJson {
             writeStdout(prettyJSON(JSONValue.object([
                 "ok": .bool(true),
-                "hub": conn.flatMap { try? JSONValue(encoding: $0.status) } ?? .null,
                 "projects": (try? JSONValue(encoding: projects)) ?? .array([]),
             ])))
             return
         }
-        if let conn {
-            writeStdout(
-                "Mac Studio Hub: \(conn.status.hostName) (port \(conn.status.port), node: \(conn.status.nodeState), peers: \(conn.status.pairedPeerCount))")
-        } else {
-            writeStdout("Mac Studio Hub: not running")
-        }
         if projects.isEmpty {
-            writeStdout("Persisted projects: none")
+            writeStdout("Registered projects: none")
         } else {
-            writeStdout("Persisted projects (\(projects.count)):")
+            writeStdout("Registered projects (\(projects.count)):")
             for p in projects {
                 writeStdout(
                     "  - \(p.projectName) [\(p.projectId)] (\(p.status.rawValue), R\(p.round), drafts: \(p.draftCount)) -> \(p.projectDir)")
             }
         }
 
-    case "register", "wake":
+    case "register":
         let drafts = parseMultiFlag(args, "--draft")
-        let shouldWake = sub == "wake" || args.contains("--wake")
-        let ttlMinutes = args.contains("--ttl") ? try parseTtlFlag(args) : 1440
-        guard let entry = try HubClient.upsertPersistedHubProject(
-            projectDir: projectDir, draftPaths: drafts, cliBinPath: HubClient.resolveSelfCliPath(), strict: true)
-        else {
-            throw CLIError("Could not register \(projectDir) in the Mac Hub catalog.")
-        }
-        let conn = await HubClient.ensureMacHubRunning()
-        let reloaded = conn != nil ? await HubClient.reloadMacHubProjects(conn!) : false
-        var wake: WakeMacHubProjectResult?
-        if shouldWake, let conn {
-            wake = await HubClient.wakeMacHubProject(
-                conn, projectId: entry.projectId, projectDir: projectDir, cliBinPath: entry.cliBinPath,
-                draftPaths: drafts, ttlMinutes: ttlMinutes)
-        }
-        if shouldWake && wake == nil {
-            throw CLIError(
-                conn != nil
-                    ? "Mac Studio Hub could not wake project \"\(entry.projectName)\" (\(entry.projectId))."
-                    : "Mac Studio Hub is not running, so --wake could not start the project server.")
+        guard let entry = try ProjectCatalogStore.registerProject(
+            projectDir: projectDir,
+            draftPaths: drafts,
+            cliBinPath: ProjectCatalogStore.resolveSelfCliPath(),
+            strict: true
+        ) else {
+            throw CLIError("Could not register \(projectDir) in the Design Studio catalog.")
         }
         if asJson {
-            var hub: JSONValue = .null
-            if let conn {
-                hub = .object([
-                    "hostName": .string(conn.status.hostName),
-                    "port": .number(Double(conn.status.port)),
-                    "nodeState": .string(conn.status.nodeState),
-                    "pairedPeerCount": .number(Double(conn.status.pairedPeerCount)),
-                ])
-            }
             writeStdout(prettyJSON(JSONValue.object([
                 "ok": .bool(true),
-                "reloaded": .bool(reloaded),
-                "wokePort": wake.map { .number(Double($0.port)) } ?? .null,
-                "wokePid": wake?.pid.map { .number(Double($0)) } ?? .null,
-                "alreadyLive": .bool(wake?.alreadyLive ?? false),
                 "project": (try? JSONValue(encoding: entry)) ?? .null,
-                "hub": hub,
+                "appUrl": .string(ProjectCatalogStore.sessionDeepLink(projectId: entry.projectId)),
             ])))
             return
         }
         writeStdout(
-            "Registered project in Mac Hub catalog: \(entry.projectName) (\(entry.projectId), drafts: \(entry.draftCount))")
-        if let conn {
-            let wakeInfo = wake.map { ", wokePort=\($0.port), alreadyLive=\($0.alreadyLive)" } ?? ""
-            writeStdout(
-                "Mac Studio Hub: \(conn.status.hostName) (reloaded=\(reloaded), node=\(conn.status.nodeState), peers=\(conn.status.pairedPeerCount)\(wakeInfo))")
-        } else {
-            writeStdout("Mac Studio Hub is not currently running; project saved to projects.json for next launch.")
-        }
+            "Registered project: \(entry.projectName) (\(entry.projectId), drafts: \(entry.draftCount)) -> \(ProjectCatalogStore.sessionDeepLink(projectId: entry.projectId))")
 
     default:
-        throw CLIError("Unknown hub subcommand \"\(sub)\" (expected register, wake, list, or status).")
+        throw CLIError("Unknown hub subcommand \"\(sub)\" (expected register, list, or status).")
     }
 }
 
@@ -407,8 +374,8 @@ struct DesignWorkbenchCLI {
             switch command {
             case "init":
                 try await runInit(args, projectDir: projectDir)
-            case "review", "studio":
-                try await runReview(args, projectDir: projectDir)
+            case "open", "review", "studio":
+                try await runOpen(args, projectDir: projectDir)
             case "hub":
                 try await runHub(args, projectDir: projectDir)
             case "compile":
