@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="capFaceGrad" gradientUnits="userSpaceOnUse" x1="550" y1="535" x2="760" y2="750">
+      <stop offset="0" stop-color="#252D3D"/>
+      <stop offset="1" stop-color="#3A455B"/>
+    </linearGradient>
+  </defs>
+  <path d="M 654.00 530.00 C 715.86 530.00 766.00 580.14 766.00 642.00 C 766.00 703.86 715.86 754.00 654.00 754.00 C 592.14 754.00 542.00 703.86 542.00 642.00 C 542.00 580.14 592.14 530.00 654.00 530.00 Z" fill="url(#capFaceGrad)"/>
+</svg>

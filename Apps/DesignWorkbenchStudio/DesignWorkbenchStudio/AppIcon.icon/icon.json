@@ -1,0 +1,359 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "display-p3:0.940,0.949,0.965,1",
+      "display-p3:0.792,0.818,0.862,1"
+    ]
+  },
+  "fill-specializations" : [
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "display-p3:0.132,0.150,0.192,1",
+          "display-p3:0.068,0.078,0.105,1"
+        ]
+      }
+    },
+    {
+      "appearance" : "tinted",
+      "value" : {
+        "linear-gradient" : [
+          "extended-srgb:0.155,0.155,0.155,1",
+          "extended-srgb:0.080,0.080,0.080,1"
+        ]
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:1.000,1.000,1.000,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "01-dial-pointer.svg",
+          "name" : "Indicator Slot & Active Detent"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.195,0.228,0.298,1",
+                  "display-p3:0.275,0.320,0.408,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.250,0.250,0.250,1",
+                  "extended-srgb:0.340,0.340,0.340,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "02-dial-dish.svg",
+          "name" : "Concave Cap Dish"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.380,0.435,0.540,1",
+                  "display-p3:0.175,0.205,0.270,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.460,0.460,0.460,1",
+                  "extended-srgb:0.220,0.220,0.220,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "03-dial-chamfer.svg",
+          "name" : "Chamfered Cap Bevel"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.295,0.342,0.432,1",
+                  "display-p3:0.130,0.155,0.205,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.200,0.200,0.200,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "04-dial-skirt.svg",
+          "name" : "CNC Knurled Skirt"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Rotary Knob",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.48
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.062,0.074,0.102,1",
+                  "display-p3:0.105,0.125,0.168,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.115,0.115,0.115,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "05-dial-well.svg",
+          "name" : "Recessed Dial Well"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.650,0.705,0.800,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.360,0.360,0.360,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "06-dial-scale.svg",
+          "name" : "Calibration Detents"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.285,0.328,0.412,1",
+                  "display-p3:0.180,0.208,0.270,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.840,0.840,0.840,1",
+                  "extended-srgb:0.660,0.660,0.660,1"
+                ]
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "07-dial-collar.svg",
+          "name" : "Dial Bezel Collar"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Dial Collar",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.42
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.14
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.800,0.840,0.910,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.380,0.380,0.380,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "08-hero-chip-dark.svg",
+          "name" : "Primary Token Sub-Chip"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.510,0.565,0.665,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.560,0.560,0.560,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "09-hero-chip-muted.svg",
+          "name" : "Secondary Sub-Chip & Grommet"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.300,0.300,0.300,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "10-hero-swatch.svg",
+          "name" : "Vermilion Swatch Field"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.250,0.288,0.365,1",
+                  "display-p3:0.178,0.208,0.268,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.930,0.930,0.930,1",
+                  "extended-srgb:0.810,0.810,0.810,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "11-hero-card.svg",
+          "name" : "Hero Specimen Card"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Hero Swatch Card",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.36
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.600,0.600,0.600,1"
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "12-mid-card.svg",
+          "name" : "Saffron Proposal Card"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.380,0.380,0.380,1"
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "13-back-card.svg",
+          "name" : "Cobalt Proposal Card"
+        }
+      ],
+      "lighting" : "individual",
+      "name" : "Proposal Fan Deck",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.30
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.16
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

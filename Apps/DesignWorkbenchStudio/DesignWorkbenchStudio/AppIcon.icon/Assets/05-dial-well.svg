@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="wellGrad" gradientUnits="userSpaceOnUse" x1="505" y1="490" x2="805" y2="795">
+      <stop offset="0" stop-color="#11151E"/>
+      <stop offset="1" stop-color="#222938"/>
+    </linearGradient>
+  </defs>
+  <path d="M 654.00 470.00 C 748.99 470.00 826.00 547.01 826.00 642.00 C 826.00 736.99 748.99 814.00 654.00 814.00 C 559.01 814.00 482.00 736.99 482.00 642.00 C 482.00 547.01 559.01 470.00 654.00 470.00 Z" fill="url(#wellGrad)"/>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="capRimGrad" gradientUnits="userSpaceOnUse" x1="525" y1="510" x2="780" y2="770">
+      <stop offset="0" stop-color="#525E77"/>
+      <stop offset="1" stop-color="#202634"/>
+    </linearGradient>
+  </defs>
+  <path d="M 654.00 506.00 C 729.11 506.00 790.00 566.89 790.00 642.00 C 790.00 717.11 729.11 778.00 654.00 778.00 C 578.89 778.00 518.00 717.11 518.00 642.00 C 518.00 566.89 578.89 506.00 654.00 506.00 Z" fill="url(#capRimGrad)"/>
+</svg>

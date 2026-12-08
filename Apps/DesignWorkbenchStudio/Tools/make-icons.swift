@@ -1,587 +1,728 @@
 #!/usr/bin/env swift
-// Renders the universal Design Studio app icon variants for iOS/iPadOS and macOS.
+// Generates the multilayer Liquid Glass Icon Composer bundle (`AppIcon.icon`)
+// for Design Studio (iOS / iPadOS / macOS).
 // Run from anywhere: swift Apps/DesignWorkbenchStudio/Tools/make-icons.swift
 
-import AppKit
-import CoreGraphics
 import Foundation
-import ImageIO
-import SwiftUI
-import UniformTypeIdentifiers
 
-let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+struct Point {
+    var x: Double
+    var y: Double
 
-struct RGB {
-    let r: CGFloat
-    let g: CGFloat
-    let b: CGFloat
-
-    init(_ hex: UInt32) {
-        r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        b = CGFloat(hex & 0xFF) / 255.0
-    }
-
-    func cg(_ alpha: CGFloat = 1.0) -> CGColor {
-        CGColor(colorSpace: sRGB, components: [r, g, b, alpha])!
-    }
-}
-
-enum Variant {
-    case light
-    case dark
-    case tinted
-}
-
-struct Palette {
-    let boardTop: RGB
-    let boardBottom: RGB
-    let keyLight: RGB
-    let keyLightAlpha: CGFloat
-    let gridColor: RGB
-    let gridAlpha: CGFloat
-    let backCardTop: RGB
-    let backCardBottom: RGB
-    let backPill: RGB
-    let backPillAlpha: CGFloat
-    let frontCardTop: RGB
-    let frontCardBottom: RGB
-    let frontCardRimAlpha: CGFloat
-    let swatchTop: RGB
-    let swatchBottom: RGB
-    let inkPrimary: RGB
-    let inkSecondary: RGB
-    let chipAccent: RGB
-    let chipSecondary: RGB
-    let bezelTop: RGB
-    let bezelBottom: RGB
-    let dialFaceTop: RGB
-    let dialFaceBottom: RGB
-    let trackAlpha: CGFloat
-    let activeArc: RGB
-    let tickAlpha: CGFloat
-    let knobTop: RGB
-    let knobBottom: RGB
-    let needle: RGB
-    let bodyRimAlpha: CGFloat
-}
-
-func palette(for variant: Variant) -> Palette {
-    switch variant {
-    case .light:
-        return Palette(
-            boardTop: RGB(0x1D3561),
-            boardBottom: RGB(0x0D182E),
-            keyLight: RGB(0x3B6FD4),
-            keyLightAlpha: 0.22,
-            gridColor: RGB(0xFFFFFF),
-            gridAlpha: 0.055,
-            backCardTop: RGB(0xEAE1D3),
-            backCardBottom: RGB(0xD2C4B0),
-            backPill: RGB(0x7A8799),
-            backPillAlpha: 0.50,
-            frontCardTop: RGB(0xFFFDF9),
-            frontCardBottom: RGB(0xEDF2FA),
-            frontCardRimAlpha: 0.0,
-            swatchTop: RGB(0xF26A3D),
-            swatchBottom: RGB(0xD94824),
-            inkPrimary: RGB(0x1E2D45),
-            inkSecondary: RGB(0x8C9BB0),
-            chipAccent: RGB(0x2458D3),
-            chipSecondary: RGB(0xDCE4F0),
-            bezelTop: RGB(0xFFFFFF),
-            bezelBottom: RGB(0xDCE5F2),
-            dialFaceTop: RGB(0x182844),
-            dialFaceBottom: RGB(0x0C1424),
-            trackAlpha: 0.16,
-            activeArc: RGB(0xFF9F2E),
-            tickAlpha: 0.40,
-            knobTop: RGB(0x2A3F66),
-            knobBottom: RGB(0x1A2945),
-            needle: RGB(0xFFFFFF),
-            bodyRimAlpha: 0.14
-        )
-    case .dark:
-        return Palette(
-            boardTop: RGB(0x141923),
-            boardBottom: RGB(0x080B10),
-            keyLight: RGB(0x264682),
-            keyLightAlpha: 0.18,
-            gridColor: RGB(0xFFFFFF),
-            gridAlpha: 0.04,
-            backCardTop: RGB(0x273042),
-            backCardBottom: RGB(0x1C2331),
-            backPill: RGB(0x63728A),
-            backPillAlpha: 0.42,
-            frontCardTop: RGB(0x344056),
-            frontCardBottom: RGB(0x252E3F),
-            frontCardRimAlpha: 0.14,
-            swatchTop: RGB(0xF47146),
-            swatchBottom: RGB(0xDC4E2A),
-            inkPrimary: RGB(0xE2E8F0),
-            inkSecondary: RGB(0x8596B0),
-            chipAccent: RGB(0x5B8AF5),
-            chipSecondary: RGB(0x3F4D66),
-            bezelTop: RGB(0x4B5B75),
-            bezelBottom: RGB(0x2E394B),
-            dialFaceTop: RGB(0x161C28),
-            dialFaceBottom: RGB(0x0B0E15),
-            trackAlpha: 0.18,
-            activeArc: RGB(0xFFA938),
-            tickAlpha: 0.36,
-            knobTop: RGB(0x2E3B52),
-            knobBottom: RGB(0x1B2333),
-            needle: RGB(0xFFFFFF),
-            bodyRimAlpha: 0.10
-        )
-    case .tinted:
-        // Strict neutral grayscale (R == G == B) for iOS tinted appearance luminance mapping.
-        return Palette(
-            boardTop: RGB(0x2E2E2E),
-            boardBottom: RGB(0x121212),
-            keyLight: RGB(0x545454),
-            keyLightAlpha: 0.18,
-            gridColor: RGB(0xFFFFFF),
-            gridAlpha: 0.045,
-            backCardTop: RGB(0x969696),
-            backCardBottom: RGB(0x747474),
-            backPill: RGB(0x4E4E4E),
-            backPillAlpha: 0.55,
-            frontCardTop: RGB(0xECECEC),
-            frontCardBottom: RGB(0xCECECE),
-            frontCardRimAlpha: 0.0,
-            swatchTop: RGB(0x343434),
-            swatchBottom: RGB(0x222222),
-            inkPrimary: RGB(0x3A3A3A),
-            inkSecondary: RGB(0x7A7A7A),
-            chipAccent: RGB(0x4E4E4E),
-            chipSecondary: RGB(0xA0A0A0),
-            bezelTop: RGB(0xF2F2F2),
-            bezelBottom: RGB(0xBDBDBD),
-            dialFaceTop: RGB(0x202020),
-            dialFaceBottom: RGB(0x101010),
-            trackAlpha: 0.22,
-            activeArc: RGB(0xFFFFFF),
-            tickAlpha: 0.45,
-            knobTop: RGB(0x464646),
-            knobBottom: RGB(0x242424),
-            needle: RGB(0xFFFFFF),
-            bodyRimAlpha: 0.12
+    func rotated(around pivot: Point, degrees: Double) -> Point {
+        let rad = degrees * .pi / 180.0
+        let dx = x - pivot.x
+        let dy = y - pivot.y
+        let c = cos(rad)
+        let s = sin(rad)
+        return Point(
+            x: pivot.x + dx * c - dy * s,
+            y: pivot.y + dx * s + dy * c
         )
     }
 }
 
-func makeGradient(_ top: RGB, _ bottom: RGB, alphaTop: CGFloat = 1.0, alphaBottom: CGFloat = 1.0) -> CGGradient {
-    CGGradient(
-        colorsSpace: sRGB,
-        colors: [top.cg(alphaTop), bottom.cg(alphaBottom)] as CFArray,
-        locations: [0.0, 1.0]
-    )!
+func fmt(_ v: Double) -> String {
+    String(format: "%.2f", v)
 }
 
-func continuousRoundedRect(_ rect: CGRect, radius: CGFloat) -> CGPath {
-    RoundedRectangle(cornerRadius: radius, style: .continuous)
-        .path(in: rect)
-        .cgPath
+/// Builds a rounded-rectangle SVG `<path>` rotated around an arbitrary pivot,
+/// avoiding SVG `transform` quirks so CoreSVG / Icon Composer computes exact bounds & specular edges.
+func rotatedRoundedRectPath(
+    x: Double,
+    y: Double,
+    width w: Double,
+    height h: Double,
+    radius rIn: Double,
+    pivot: Point,
+    degrees: Double
+) -> String {
+    let r = min(rIn, min(w, h) / 2.0)
+    let k = 0.5522847498307936 * r
+
+    func p(_ px: Double, _ py: Double) -> Point {
+        Point(x: px, y: py).rotated(around: pivot, degrees: degrees)
+    }
+
+    let p0 = p(x + r, y)
+    let p1 = p(x + w - r, y)
+    let c1a = p(x + w - r + k, y)
+    let c1b = p(x + w, y + r - k)
+    let p2 = p(x + w, y + r)
+
+    let p3 = p(x + w, y + h - r)
+    let c2a = p(x + w, y + h - r + k)
+    let c2b = p(x + w - r + k, y + h)
+    let p4 = p(x + w - r, y + h)
+
+    let p5 = p(x + r, y + h)
+    let c3a = p(x + r - k, y + h)
+    let c3b = p(x, y + h - r + k)
+    let p6 = p(x, y + h - r)
+
+    let p7 = p(x, y + r)
+    let c4a = p(x, y + r - k)
+    let c4b = p(x + r - k, y)
+
+    return [
+        "M \(fmt(p0.x)) \(fmt(p0.y))",
+        "L \(fmt(p1.x)) \(fmt(p1.y))",
+        "C \(fmt(c1a.x)) \(fmt(c1a.y)) \(fmt(c1b.x)) \(fmt(c1b.y)) \(fmt(p2.x)) \(fmt(p2.y))",
+        "L \(fmt(p3.x)) \(fmt(p3.y))",
+        "C \(fmt(c2a.x)) \(fmt(c2a.y)) \(fmt(c2b.x)) \(fmt(c2b.y)) \(fmt(p4.x)) \(fmt(p4.y))",
+        "L \(fmt(p5.x)) \(fmt(p5.y))",
+        "C \(fmt(c3a.x)) \(fmt(c3a.y)) \(fmt(c3b.x)) \(fmt(c3b.y)) \(fmt(p6.x)) \(fmt(p6.y))",
+        "L \(fmt(p7.x)) \(fmt(p7.y))",
+        "C \(fmt(c4a.x)) \(fmt(c4a.y)) \(fmt(c4b.x)) \(fmt(c4b.y)) \(fmt(p0.x)) \(fmt(p0.y))",
+        "Z"
+    ].joined(separator: " ")
 }
 
-func fillVertical(_ ctx: CGContext, path: CGPath, top: RGB, bottom: RGB) {
-    let box = path.boundingBox
-    ctx.saveGState()
-    ctx.addPath(path)
-    ctx.clip()
-    ctx.drawLinearGradient(
-        makeGradient(top, bottom),
-        start: CGPoint(x: box.midX, y: box.maxY),
-        end: CGPoint(x: box.midX, y: box.minY),
-        options: []
-    )
-    ctx.restoreGState()
+func circlePath(cx: Double, cy: Double, r: Double) -> String {
+    let k = 0.5522847498307936 * r
+    return [
+        "M \(fmt(cx)) \(fmt(cy - r))",
+        "C \(fmt(cx + k)) \(fmt(cy - r)) \(fmt(cx + r)) \(fmt(cy - k)) \(fmt(cx + r)) \(fmt(cy))",
+        "C \(fmt(cx + r)) \(fmt(cy + k)) \(fmt(cx + k)) \(fmt(cy + r)) \(fmt(cx)) \(fmt(cy + r))",
+        "C \(fmt(cx - k)) \(fmt(cy + r)) \(fmt(cx - r)) \(fmt(cy + k)) \(fmt(cx - r)) \(fmt(cy))",
+        "C \(fmt(cx - r)) \(fmt(cy - k)) \(fmt(cx - k)) \(fmt(cy - r)) \(fmt(cx)) \(fmt(cy - r))",
+        "Z"
+    ].joined(separator: " ")
 }
 
-func setShadow(_ ctx: CGContext, scale: CGFloat, dy: CGFloat, blur: CGFloat, alpha: CGFloat) {
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: dy * scale),
-        blur: blur * scale,
-        color: RGB(0x000000).cg(alpha)
-    )
+/// Builds a precision CNC-knurled knob skirt (`lobes` trapezoidal-fluted teeth around `baseRadius`).
+func cncKnurledDiskPath(cx: Double, cy: Double, baseRadius: Double, amplitude: Double, lobes: Int, steps: Int = 576) -> String {
+    var parts: [String] = []
+    for i in 0..<steps {
+        let theta = (Double(i) / Double(steps)) * 2.0 * .pi
+        // Softened square wave via tanh(1.8 * cos) gives crisp machined CNC flutes instead of floral waves.
+        let wave = tanh(1.8 * cos(Double(lobes) * theta)) / tanh(1.8)
+        let r = baseRadius + amplitude * wave
+        let px = cx + r * cos(theta)
+        let py = cy + r * sin(theta)
+        parts.append("\(i == 0 ? "M" : "L") \(fmt(px)) \(fmt(py))")
+    }
+    parts.append("Z")
+    return parts.joined(separator: " ")
 }
 
-func drawIcon(_ ctx: CGContext, pixels: Int, variant: Variant, fullBleed: Bool) {
-    let p = palette(for: variant)
-    let scale = CGFloat(pixels) / (fullBleed ? 824.0 : 1024.0)
-    let small = pixels < 64
-    ctx.scaleBy(x: scale, y: scale)
-
-    let bodyRect = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let bodyShape: CGPath
-    if fullBleed {
-        ctx.translateBy(x: -100, y: -100)
-        bodyShape = CGPath(rect: bodyRect, transform: nil)
-    } else {
-        bodyShape = continuousRoundedRect(bodyRect, radius: 185.4)
-        ctx.saveGState()
-        setShadow(ctx, scale: scale, dy: -12, blur: 28, alpha: 0.34)
-        ctx.addPath(bodyShape)
-        ctx.setFillColor(p.boardBottom.cg())
-        ctx.fillPath()
-        ctx.restoreGState()
-    }
-
-    // Clipped drafting board interior.
-    ctx.saveGState()
-    ctx.addPath(bodyShape)
-    ctx.clip()
-
-    ctx.drawLinearGradient(
-        makeGradient(p.boardTop, p.boardBottom),
-        start: CGPoint(x: bodyRect.midX, y: bodyRect.maxY),
-        end: CGPoint(x: bodyRect.midX, y: bodyRect.minY),
-        options: []
-    )
-
-    // Upper-left radial studio key-light.
-    let keyGradient = makeGradient(p.keyLight, p.keyLight, alphaTop: p.keyLightAlpha, alphaBottom: 0.0)
-    ctx.drawRadialGradient(
-        keyGradient,
-        startCenter: CGPoint(x: 350, y: 730),
-        startRadius: 0,
-        endCenter: CGPoint(x: 350, y: 730),
-        endRadius: 460,
-        options: [.drawsAfterEndLocation]
-    )
-
-    // Subtle architectural grid lines (dropped under 64px to stay clean).
-    if !small {
-        ctx.setStrokeColor(p.gridColor.cg(p.gridAlpha))
-        ctx.setLineWidth(3.5)
-        for offset in stride(from: 103.0, to: 824.0, by: 103.0) {
-            let x = bodyRect.minX + offset
-            let y = bodyRect.minY + offset
-            ctx.move(to: CGPoint(x: x, y: bodyRect.minY))
-            ctx.addLine(to: CGPoint(x: x, y: bodyRect.maxY))
-            ctx.move(to: CGPoint(x: bodyRect.minX, y: y))
-            ctx.addLine(to: CGPoint(x: bodyRect.maxX, y: y))
-        }
-        ctx.strokePath()
-    }
-
-    // Back card ("Proposal A"), tilted counter-clockwise behind the hero card.
-    ctx.saveGState()
-    ctx.translateBy(x: 436, y: 560)
-    ctx.rotate(by: 11.0 * .pi / 180.0)
-    let backCardRect = CGRect(x: -193, y: -228, width: 386, height: 456)
-    let backCardPath = continuousRoundedRect(backCardRect, radius: small ? 48 : 40)
-    ctx.saveGState()
-    setShadow(ctx, scale: scale, dy: -12, blur: 26, alpha: 0.30)
-    ctx.addPath(backCardPath)
-    ctx.setFillColor(p.backCardBottom.cg())
-    ctx.fillPath()
-    ctx.restoreGState()
-    fillVertical(ctx, path: backCardPath, top: p.backCardTop, bottom: p.backCardBottom)
-    if !small {
-        let headerPill = continuousRoundedRect(
-            CGRect(x: -145, y: 128, width: 196, height: 46),
-            radius: 14
-        )
-        ctx.addPath(headerPill)
-        ctx.setFillColor(p.backPill.cg(p.backPillAlpha))
-        ctx.fillPath()
-    }
-    ctx.restoreGState()
-
-    // Front hero card ("Proposal B").
-    ctx.saveGState()
-    ctx.translateBy(x: 504, y: 536)
-    ctx.rotate(by: -3.5 * .pi / 180.0)
-    let frontCardRect = CGRect(x: -208, y: -242, width: 416, height: 484)
-    let frontCardPath = continuousRoundedRect(frontCardRect, radius: small ? 50 : 42)
-    ctx.saveGState()
-    setShadow(ctx, scale: scale, dy: -16, blur: 34, alpha: 0.36)
-    ctx.addPath(frontCardPath)
-    ctx.setFillColor(p.frontCardBottom.cg())
-    ctx.fillPath()
-    ctx.restoreGState()
-    fillVertical(ctx, path: frontCardPath, top: p.frontCardTop, bottom: p.frontCardBottom)
-    if p.frontCardRimAlpha > 0 {
-        ctx.addPath(frontCardPath)
-        ctx.setStrokeColor(RGB(0xFFFFFF).cg(p.frontCardRimAlpha))
-        ctx.setLineWidth(3.0)
-        ctx.strokePath()
-    }
-
-    // Top swatch block inside hero card.
-    let swatchRect = small
-        ? CGRect(x: -158, y: 24, width: 316, height: 164)
-        : CGRect(x: -162, y: 58, width: 324, height: 136)
-    let swatchPath = continuousRoundedRect(swatchRect, radius: small ? 30 : 24)
-    fillVertical(ctx, path: swatchPath, top: p.swatchTop, bottom: p.swatchBottom)
-
-    if small {
-        let bar = continuousRoundedRect(
-            CGRect(x: -158, y: -88, width: 196, height: 52),
-            radius: 18
-        )
-        ctx.addPath(bar)
-        ctx.setFillColor(p.inkPrimary.cg())
-        ctx.fillPath()
-    } else {
-        let line1 = continuousRoundedRect(
-            CGRect(x: -162, y: -6, width: 220, height: 30),
-            radius: 10
-        )
-        ctx.addPath(line1)
-        ctx.setFillColor(p.inkPrimary.cg())
-        ctx.fillPath()
-
-        let line2 = continuousRoundedRect(
-            CGRect(x: -162, y: -54, width: 156, height: 22),
-            radius: 8
-        )
-        ctx.addPath(line2)
-        ctx.setFillColor(p.inkSecondary.cg())
-        ctx.fillPath()
-
-        let chip1 = continuousRoundedRect(
-            CGRect(x: -162, y: -152, width: 92, height: 64),
-            radius: 16
-        )
-        ctx.addPath(chip1)
-        ctx.setFillColor(p.chipAccent.cg())
-        ctx.fillPath()
-
-        let chip2 = continuousRoundedRect(
-            CGRect(x: -54, y: -152, width: 92, height: 64),
-            radius: 16
-        )
-        ctx.addPath(chip2)
-        ctx.setFillColor(p.chipSecondary.cg())
-        ctx.fillPath()
-    }
-    ctx.restoreGState()
-
-    // Foreground tactile Studio rotary dial gauge badge.
-    let dialCenter = CGPoint(x: 696, y: 334)
-    let outerR: CGFloat = small ? 158 : 146
-    let outerRect = CGRect(
-        x: dialCenter.x - outerR,
-        y: dialCenter.y - outerR,
-        width: outerR * 2,
-        height: outerR * 2
-    )
-    let outerPath = CGPath(ellipseIn: outerRect, transform: nil)
-    ctx.saveGState()
-    setShadow(ctx, scale: scale, dy: -12, blur: 28, alpha: 0.38)
-    ctx.addPath(outerPath)
-    ctx.setFillColor(p.bezelBottom.cg())
-    ctx.fillPath()
-    ctx.restoreGState()
-    fillVertical(ctx, path: outerPath, top: p.bezelTop, bottom: p.bezelBottom)
-
-    let innerR = outerR - (small ? 22 : 16)
-    let innerRect = CGRect(
-        x: dialCenter.x - innerR,
-        y: dialCenter.y - innerR,
-        width: innerR * 2,
-        height: innerR * 2
-    )
-    let innerPath = CGPath(ellipseIn: innerRect, transform: nil)
-    fillVertical(ctx, path: innerPath, top: p.dialFaceTop, bottom: p.dialFaceBottom)
-
-    // 270-degree gauge track (225 deg bottom-left clockwise across top to -45 deg bottom-right).
-    let arcR = innerR * 0.67
-    let trackWidth: CGFloat = small ? 26 : 20
-    let startAngle: CGFloat = 5.0 * .pi / 4.0
-    let endAngle: CGFloat = -.pi / 4.0
-    let valueAngle: CGFloat = 35.0 * .pi / 180.0
-
-    ctx.setLineCap(.round)
-    ctx.setLineWidth(trackWidth)
-    ctx.setStrokeColor(RGB(0xFFFFFF).cg(p.trackAlpha))
-    ctx.addArc(
-        center: dialCenter,
-        radius: arcR,
-        startAngle: startAngle,
-        endAngle: endAngle,
-        clockwise: true
-    )
-    ctx.strokePath()
-
-    ctx.setStrokeColor(p.activeArc.cg())
-    ctx.addArc(
-        center: dialCenter,
-        radius: arcR,
-        startAngle: startAngle,
-        endAngle: valueAngle,
-        clockwise: true
-    )
-    ctx.strokePath()
-
-    if !small {
-        ctx.setStrokeColor(RGB(0xFFFFFF).cg(p.tickAlpha))
-        ctx.setLineWidth(5.5)
-        let tickInner = arcR + 17
-        let tickOuter = arcR + 27
-        let tickAnglesDeg: [CGFloat] = [225, 157.5, 90, 22.5, -45]
-        for deg in tickAnglesDeg {
-            let rad = deg * .pi / 180.0
-            let dx = cos(rad)
-            let dy = sin(rad)
-            ctx.move(to: CGPoint(x: dialCenter.x + dx * tickInner, y: dialCenter.y + dy * tickInner))
-            ctx.addLine(to: CGPoint(x: dialCenter.x + dx * tickOuter, y: dialCenter.y + dy * tickOuter))
-        }
-        ctx.strokePath()
-    }
-
-    // Center machined cap + pointer needle.
-    let needleLen = arcR * 0.78
-    ctx.setStrokeColor(p.needle.cg())
-    ctx.setLineWidth(small ? 20 : 14)
-    ctx.setLineCap(.round)
-    ctx.move(to: dialCenter)
-    ctx.addLine(
-        to: CGPoint(
-            x: dialCenter.x + cos(valueAngle) * needleLen,
-            y: dialCenter.y + sin(valueAngle) * needleLen
-        )
-    )
-    ctx.strokePath()
-
-    let knobR = innerR * 0.28
-    let knobRect = CGRect(
-        x: dialCenter.x - knobR,
-        y: dialCenter.y - knobR,
-        width: knobR * 2,
-        height: knobR * 2
-    )
-    let knobPath = CGPath(ellipseIn: knobRect, transform: nil)
-    fillVertical(ctx, path: knobPath, top: p.knobTop, bottom: p.knobBottom)
-
-    ctx.setFillColor(p.needle.cg())
-    let pipR = knobR * 0.36
-    ctx.fillEllipse(
-        in: CGRect(
-            x: dialCenter.x - pipR,
-            y: dialCenter.y - pipR,
-            width: pipR * 2,
-            height: pipR * 2
-        )
-    )
-
-    if !fullBleed {
-        ctx.addPath(bodyShape)
-        ctx.setStrokeColor(RGB(0xFFFFFF).cg(p.bodyRimAlpha))
-        ctx.setLineWidth(4.0)
-        ctx.strokePath()
-    }
-
-    ctx.restoreGState()
+func wrapSVG(_ body: String) -> String {
+    """
+    <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+    \(body)
+    </svg>
+    """
 }
 
-func renderPNG(pixels: Int, to url: URL, variant: Variant, fullBleed: Bool) throws {
-    // Strip alpha channel completely for iOS opaque icons; keep alpha on macOS rounded squircle.
-    let alphaInfo: CGImageAlphaInfo = fullBleed ? .noneSkipLast : .premultipliedLast
-    guard let ctx = CGContext(
-        data: nil,
-        width: pixels,
-        height: pixels,
-        bitsPerComponent: 8,
-        bytesPerRow: 0,
-        space: sRGB,
-        bitmapInfo: alphaInfo.rawValue
-    ) else {
-        throw NSError(domain: "make-icons", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed CGContext \(pixels)"])
-    }
+// MARK: - Optically Centered Composition Geometry (1024x1024 Canvas)
 
-    ctx.interpolationQuality = .high
-    ctx.setShouldAntialias(true)
-    ctx.setAllowsAntialiasing(true)
-    ctx.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
-    drawIcon(ctx, pixels: pixels, variant: variant, fullBleed: fullBleed)
+// Shared physical through-hole rivet pivot binding all 3 fanned proposal swatch cards.
+let fanPivot = Point(x: 344, y: 726)
+let rivetHoleD = circlePath(cx: fanPivot.x, cy: fanPivot.y, r: 16.5)
 
-    guard let image = ctx.makeImage(),
-          let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-        throw NSError(domain: "make-icons", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed PNG destination \(url.path)"])
-    }
-    CGImageDestinationAddImage(dest, image, nil)
-    guard CGImageDestinationFinalize(dest) else {
-        throw NSError(domain: "make-icons", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed PNG write \(url.path)"])
-    }
+let cardX = 278.0
+let cardY = 182.0
+let cardW = 396.0
+let cardH = 592.0
+let cardR = 52.0
+
+let backAngle = -18.5
+let midAngle = -7.5
+let heroAngle = 3.2
+
+// 1) Back Proposal Card (Proposal C — Studio Cobalt Blue, punched at shared rivet hole)
+let backCardD = rotatedRoundedRectPath(
+    x: cardX, y: cardY, width: cardW, height: cardH, radius: cardR,
+    pivot: fanPivot, degrees: backAngle
+)
+let backCardSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="bgCobalt" gradientUnits="userSpaceOnUse" x1="190" y1="200" x2="560" y2="780">
+      <stop offset="0" stop-color="#3872F5"/>
+      <stop offset="1" stop-color="#1944B5"/>
+    </linearGradient>
+  </defs>
+  <path fill-rule="evenodd" d="\(backCardD) \(rivetHoleD)" fill="url(#bgCobalt)"/>
+""")
+
+// 2) Middle Proposal Card (Proposal B — Warm Saffron Gold, punched at shared rivet hole)
+let midCardD = rotatedRoundedRectPath(
+    x: cardX, y: cardY, width: cardW, height: cardH, radius: cardR,
+    pivot: fanPivot, degrees: midAngle
+)
+let midCardSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="bgAmber" gradientUnits="userSpaceOnUse" x1="240" y1="185" x2="630" y2="775">
+      <stop offset="0" stop-color="#FFC043"/>
+      <stop offset="1" stop-color="#DF8310"/>
+    </linearGradient>
+  </defs>
+  <path fill-rule="evenodd" d="\(midCardD) \(rivetHoleD)" fill="url(#bgAmber)"/>
+""")
+
+// 3) Front Hero Swatch Card (Proposal A — Warm Porcelain Stock, punched at shared rivet hole)
+let heroBodyD = rotatedRoundedRectPath(
+    x: cardX, y: cardY, width: cardW, height: cardH, radius: cardR,
+    pivot: fanPivot, degrees: heroAngle
+)
+let heroCardSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="heroPaper" gradientUnits="userSpaceOnUse" x1="315" y1="180" x2="640" y2="780">
+      <stop offset="0" stop-color="#FFFDF9"/>
+      <stop offset="1" stop-color="#EAE4D7"/>
+    </linearGradient>
+  </defs>
+  <path fill-rule="evenodd" d="\(heroBodyD) \(rivetHoleD)" fill="url(#heroPaper)"/>
+""")
+
+// Hero primary color field (Braun Vermilion / International Orange)
+let heroSwatchD = rotatedRoundedRectPath(
+    x: cardX + 34, y: cardY + 34, width: cardW - 68, height: 312, radius: 30,
+    pivot: fanPivot, degrees: heroAngle
+)
+let heroSwatchSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="heroVermilion" gradientUnits="userSpaceOnUse" x1="310" y1="215" x2="635" y2="525">
+      <stop offset="0" stop-color="#FB693A"/>
+      <stop offset="1" stop-color="#D83E17"/>
+    </linearGradient>
+  </defs>
+  <path d="\(heroSwatchD)" fill="url(#heroVermilion)"/>
+""")
+
+// Hero secondary token specimen chip + machined stainless eyelet grommet ring around the shared through-hole.
+// Positioned cleanly inside the lower-left porcelain margin with generous clearance from the Dial Collar rim.
+let subChip1D = rotatedRoundedRectPath(
+    x: cardX + 34, y: cardY + 376, width: 100, height: 64, radius: 18,
+    pivot: fanPivot, degrees: heroAngle
+)
+let grommetOuterD = circlePath(cx: fanPivot.x, cy: fanPivot.y, r: 28.5)
+let grommetInnerD = circlePath(cx: fanPivot.x, cy: fanPivot.y, r: 16.5)
+
+let heroSubChipPrimarySVG = wrapSVG("""
+  <path d="\(subChip1D)" fill="#202838"/>
+""")
+
+let heroSubChipMutedSVG = wrapSVG("""
+  <path fill-rule="evenodd" d="\(grommetOuterD) \(grommetInnerD)" fill="#8E97A8"/>
+""")
+
+// MARK: - Foreground Tactile Rotary Dial Hardware Assembly
+
+let dialCenter = Point(x: 654, y: 642)
+let collarRadius = 226.0
+let wellRadius = 172.0
+
+// Group 1 (Single-material layers so Dark & Tinted specializations preserve full 3D depth!)
+let collarPathD = circlePath(cx: dialCenter.x, cy: dialCenter.y, r: collarRadius)
+let dialCollarSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="collarGrad" gradientUnits="userSpaceOnUse" x1="470" y1="440" x2="845" y2="845">
+      <stop offset="0" stop-color="#F9FBFE"/>
+      <stop offset="1" stop-color="#CDD5E2"/>
+    </linearGradient>
+  </defs>
+  <path d="\(collarPathD)" fill="url(#collarGrad)"/>
+""")
+
+let recessWellD = circlePath(cx: dialCenter.x, cy: dialCenter.y, r: wellRadius)
+let dialWellSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="wellGrad" gradientUnits="userSpaceOnUse" x1="505" y1="490" x2="805" y2="795">
+      <stop offset="0" stop-color="#11151E"/>
+      <stop offset="1" stop-color="#222938"/>
+    </linearGradient>
+  </defs>
+  <path d="\(recessWellD)" fill="url(#wellGrad)"/>
+""")
+
+// Precision radial detent ticks around the collar skirt
+let activePointerDeg = -38.0
+let tickAngles: [Double] = [-218, -182, -146, -110, -74, -38, -2, 34]
+var tickPaths: [String] = []
+for deg in tickAngles {
+    if abs(deg - activePointerDeg) < 0.1 { continue }
+    let isMajor = (deg == -182 || deg == -110 || deg == -2)
+    let tickW = isMajor ? 22.0 : 15.0
+    let tickH = 9.5
+    let radialCenter = 199.0
+    let rectX = dialCenter.x + radialCenter - tickW / 2.0
+    let rectY = dialCenter.y - tickH / 2.0
+    let d = rotatedRoundedRectPath(
+        x: rectX, y: rectY, width: tickW, height: tickH, radius: 4.75,
+        pivot: dialCenter, degrees: deg
+    )
+    tickPaths.append(d)
 }
+let dialScaleSVG = wrapSVG("""
+  <path d="\(tickPaths.joined(separator: " "))" fill="#5D687D"/>
+""")
+
+// Group 0: 48-Flute CNC Knurled Skirt + Chamfered Bevel Rim + Concave Brushed Dish + Braun Orange Slot
+let knurlSkirtD = cncKnurledDiskPath(
+    cx: dialCenter.x,
+    cy: dialCenter.y,
+    baseRadius: 154.0,
+    amplitude: 3.4,
+    lobes: 48
+)
+let dialSkirtSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="skirtGrad" gradientUnits="userSpaceOnUse" x1="515" y1="495" x2="795" y2="790">
+      <stop offset="0" stop-color="#3C465A"/>
+      <stop offset="1" stop-color="#171C26"/>
+    </linearGradient>
+  </defs>
+  <path d="\(knurlSkirtD)" fill="url(#skirtGrad)"/>
+""")
+
+let capChamferD = circlePath(cx: dialCenter.x, cy: dialCenter.y, r: 136.0)
+let dialChamferSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="capRimGrad" gradientUnits="userSpaceOnUse" x1="525" y1="510" x2="780" y2="770">
+      <stop offset="0" stop-color="#525E77"/>
+      <stop offset="1" stop-color="#202634"/>
+    </linearGradient>
+  </defs>
+  <path d="\(capChamferD)" fill="url(#capRimGrad)"/>
+""")
+
+let capDishD = circlePath(cx: dialCenter.x, cy: dialCenter.y, r: 112.0)
+let dialDishSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="capFaceGrad" gradientUnits="userSpaceOnUse" x1="550" y1="535" x2="760" y2="750">
+      <stop offset="0" stop-color="#252D3D"/>
+      <stop offset="1" stop-color="#3A455B"/>
+    </linearGradient>
+  </defs>
+  <path d="\(capDishD)" fill="url(#capFaceGrad)"/>
+""")
+
+// Braun International Orange indicator slot on the knob + matching active detent pip on the collar!
+let slotW = 58.0
+let slotH = 19.0
+let slotD = rotatedRoundedRectPath(
+    x: dialCenter.x + 42.0,
+    y: dialCenter.y - slotH / 2.0,
+    width: slotW,
+    height: slotH,
+    radius: slotH / 2.0,
+    pivot: dialCenter,
+    degrees: activePointerDeg
+)
+let activePipCenter = Point(x: dialCenter.x + 199.0, y: dialCenter.y)
+    .rotated(around: dialCenter, degrees: activePointerDeg)
+let activePipD = circlePath(cx: activePipCenter.x, cy: activePipCenter.y, r: 11.0)
+
+let dialPointerSVG = wrapSVG("""
+  <defs>
+    <linearGradient id="pointerOrange" gradientUnits="userSpaceOnUse" x1="655" y1="535" x2="795" y2="625">
+      <stop offset="0" stop-color="#FF7E42"/>
+      <stop offset="1" stop-color="#EE4C1D"/>
+    </linearGradient>
+  </defs>
+  <path d="\(slotD) \(activePipD)" fill="url(#pointerOrange)"/>
+""")
+
+// MARK: - Write AppIcon.icon Bundle
 
 let scriptURL = URL(fileURLWithPath: #filePath)
 let appDir = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let appIconDir = appDir
+let iconBundleURL = appDir
     .appendingPathComponent("DesignWorkbenchStudio")
-    .appendingPathComponent("Assets.xcassets")
-    .appendingPathComponent("AppIcon.appiconset")
+    .appendingPathComponent("AppIcon.icon")
+let assetsURL = iconBundleURL.appendingPathComponent("Assets")
 
-guard FileManager.default.fileExists(atPath: appIconDir.path) else {
-    FileHandle.standardError.write("Missing AppIcon.appiconset at \(appIconDir.path)\n".data(using: .utf8)!)
-    exit(1)
+let fm = FileManager.default
+if fm.fileExists(atPath: iconBundleURL.path) {
+    try fm.removeItem(at: iconBundleURL)
+}
+try fm.createDirectory(at: assetsURL, withIntermediateDirectories: true)
+
+let svgFiles: [(String, String)] = [
+    ("01-dial-pointer.svg", dialPointerSVG),
+    ("02-dial-dish.svg", dialDishSVG),
+    ("03-dial-chamfer.svg", dialChamferSVG),
+    ("04-dial-skirt.svg", dialSkirtSVG),
+    ("05-dial-well.svg", dialWellSVG),
+    ("06-dial-scale.svg", dialScaleSVG),
+    ("07-dial-collar.svg", dialCollarSVG),
+    ("08-hero-chip-dark.svg", heroSubChipPrimarySVG),
+    ("09-hero-chip-muted.svg", heroSubChipMutedSVG),
+    ("10-hero-swatch.svg", heroSwatchSVG),
+    ("11-hero-card.svg", heroCardSVG),
+    ("12-mid-card.svg", midCardSVG),
+    ("13-back-card.svg", backCardSVG)
+]
+
+for (name, content) in svgFiles {
+    try content.write(to: assetsURL.appendingPathComponent(name), atomically: true, encoding: .utf8)
 }
 
-try renderPNG(pixels: 1024, to: appIconDir.appendingPathComponent("icon_ios_1024.png"), variant: .light, fullBleed: true)
-try renderPNG(pixels: 1024, to: appIconDir.appendingPathComponent("icon_ios_1024_dark.png"), variant: .dark, fullBleed: true)
-try renderPNG(pixels: 1024, to: appIconDir.appendingPathComponent("icon_ios_1024_tinted.png"), variant: .tinted, fullBleed: true)
-
-var macEntries: [String] = []
-for size in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let filename = "icon_\(size)x\(size)\(scale == 2 ? "@2x" : "").png"
-        try renderPNG(pixels: size * scale, to: appIconDir.appendingPathComponent(filename), variant: .light, fullBleed: false)
-        macEntries.append("""
-            {
-              "filename" : "\(filename)",
-              "idiom" : "mac",
-              "scale" : "\(scale)x",
-              "size" : "\(size)x\(size)"
-            }
-        """)
-    }
-}
-
-let contentsJSON = """
+// Maximum 4 groups per Apple HIG / Icon Composer specification.
+// Every single SVG file is a distinct material surface so Default, Dark, Clear, and Tinted
+// appearances preserve full multi-level luminance contrast without flattening.
+let iconJSON = """
 {
-  "images" : [
+  "fill" : {
+    "linear-gradient" : [
+      "display-p3:0.940,0.949,0.965,1",
+      "display-p3:0.792,0.818,0.862,1"
+    ]
+  },
+  "fill-specializations" : [
     {
-      "filename" : "icon_ios_1024.png",
-      "idiom" : "universal",
-      "platform" : "ios",
-      "size" : "1024x1024"
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "display-p3:0.132,0.150,0.192,1",
+          "display-p3:0.068,0.078,0.105,1"
+        ]
+      }
     },
     {
-      "appearances" : [
-        {
-          "appearance" : "luminosity",
-          "value" : "dark"
-        }
-      ],
-      "filename" : "icon_ios_1024_dark.png",
-      "idiom" : "universal",
-      "platform" : "ios",
-      "size" : "1024x1024"
-    },
-    {
-      "appearances" : [
-        {
-          "appearance" : "luminosity",
-          "value" : "tinted"
-        }
-      ],
-      "filename" : "icon_ios_1024_tinted.png",
-      "idiom" : "universal",
-      "platform" : "ios",
-      "size" : "1024x1024"
-    },
-\(macEntries.joined(separator: ",\n"))
+      "appearance" : "tinted",
+      "value" : {
+        "linear-gradient" : [
+          "extended-srgb:0.155,0.155,0.155,1",
+          "extended-srgb:0.080,0.080,0.080,1"
+        ]
+      }
+    }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:1.000,1.000,1.000,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "01-dial-pointer.svg",
+          "name" : "Indicator Slot & Active Detent"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.195,0.228,0.298,1",
+                  "display-p3:0.275,0.320,0.408,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.250,0.250,0.250,1",
+                  "extended-srgb:0.340,0.340,0.340,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "02-dial-dish.svg",
+          "name" : "Concave Cap Dish"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.380,0.435,0.540,1",
+                  "display-p3:0.175,0.205,0.270,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.460,0.460,0.460,1",
+                  "extended-srgb:0.220,0.220,0.220,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "03-dial-chamfer.svg",
+          "name" : "Chamfered Cap Bevel"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.295,0.342,0.432,1",
+                  "display-p3:0.130,0.155,0.205,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.200,0.200,0.200,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "04-dial-skirt.svg",
+          "name" : "CNC Knurled Skirt"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Rotary Knob",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.48
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.062,0.074,0.102,1",
+                  "display-p3:0.105,0.125,0.168,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.115,0.115,0.115,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "05-dial-well.svg",
+          "name" : "Recessed Dial Well"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.650,0.705,0.800,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.360,0.360,0.360,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "06-dial-scale.svg",
+          "name" : "Calibration Detents"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.285,0.328,0.412,1",
+                  "display-p3:0.180,0.208,0.270,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.840,0.840,0.840,1",
+                  "extended-srgb:0.660,0.660,0.660,1"
+                ]
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "07-dial-collar.svg",
+          "name" : "Dial Bezel Collar"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Dial Collar",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.42
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.14
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.800,0.840,0.910,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.380,0.380,0.380,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "08-hero-chip-dark.svg",
+          "name" : "Primary Token Sub-Chip"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "display-p3:0.510,0.565,0.665,1"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.560,0.560,0.560,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "09-hero-chip-muted.svg",
+          "name" : "Secondary Sub-Chip & Grommet"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.300,0.300,0.300,1"
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "10-hero-swatch.svg",
+          "name" : "Vermilion Swatch Field"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.250,0.288,0.365,1",
+                  "display-p3:0.178,0.208,0.268,1"
+                ]
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "linear-gradient" : [
+                  "extended-srgb:0.930,0.930,0.930,1",
+                  "extended-srgb:0.810,0.810,0.810,1"
+                ]
+              }
+            }
+          ],
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "11-hero-card.svg",
+          "name" : "Hero Specimen Card"
+        }
+      ],
+      "lighting" : "combined",
+      "name" : "Hero Swatch Card",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.36
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.600,0.600,0.600,1"
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "12-mid-card.svg",
+          "name" : "Saffron Proposal Card"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "tinted",
+              "value" : {
+                "solid" : "extended-srgb:0.380,0.380,0.380,1"
+              }
+            }
+          ],
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "13-back-card.svg",
+          "name" : "Cobalt Proposal Card"
+        }
+      ],
+      "lighting" : "individual",
+      "name" : "Proposal Fan Deck",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.30
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.16
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
   }
 }
 """
 
-try contentsJSON.write(to: appIconDir.appendingPathComponent("Contents.json"), atomically: true, encoding: .utf8)
-print("Generated 3 iOS variants + \(macEntries.count) macOS icons in \(appIconDir.path)")
+try iconJSON.write(to: iconBundleURL.appendingPathComponent("icon.json"), atomically: true, encoding: .utf8)
+print("Generated AppIcon.icon with \(svgFiles.count) vector layers at \(iconBundleURL.path)")

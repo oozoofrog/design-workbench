@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="heroVermilion" gradientUnits="userSpaceOnUse" x1="310" y1="215" x2="635" y2="525">
+      <stop offset="0" stop-color="#FB693A"/>
+      <stop offset="1" stop-color="#D83E17"/>
+    </linearGradient>
+  </defs>
+  <path d="M 370.47 216.68 L 638.05 231.64 C 654.60 232.57 667.26 246.73 666.33 263.27 L 652.27 514.88 C 651.34 531.42 637.18 544.08 620.64 543.16 L 353.06 528.20 C 336.51 527.27 323.85 513.11 324.78 496.57 L 338.84 244.96 C 339.77 228.42 353.93 215.76 370.47 216.68 Z" fill="url(#heroVermilion)"/>
+</svg>
