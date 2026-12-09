@@ -44,6 +44,62 @@ struct DesignWorkbenchStudioApp: App {
         Window("Design Studio", id: "main") {
             rootContent
         }
+        .commands {
+            CommandMenu("Canvas") {
+                Button("새 독립 캔버스") {
+                    store.newStandaloneCanvas()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Button(".dwcanvas 열기...") {
+                    store.canvasEditor.promptAndOpenStandaloneFile()
+                }
+                .keyboardShortcut("o", modifiers: [.command])
+
+                Button("캔버스 저장") {
+                    store.canvasEditor.promptAndSaveStandaloneFile(saveAs: false)
+                }
+                .keyboardShortcut("s", modifiers: [.command])
+                .disabled(!store.canvasEditor.isStandaloneMode)
+
+                Divider()
+
+                Button("Undo") { store.canvasEditor.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!store.canvasEditor.history.canUndo)
+
+                Button("Redo") { store.canvasEditor.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!store.canvasEditor.history.canRedo)
+
+                Divider()
+
+                Button("Group Selection") { store.canvasEditor.groupSelection() }
+                    .keyboardShortcut("g", modifiers: .command)
+                    .disabled(store.canvasEditor.selectedNodeIds.isEmpty)
+
+                Button("Ungroup Selection") { store.canvasEditor.ungroupSelection() }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(store.canvasEditor.selectedNodeIds.isEmpty)
+
+                Button("Add Auto Layout") { store.canvasEditor.wrapSelectionInAutoLayout() }
+                    .keyboardShortcut("a", modifiers: .shift)
+                    .disabled(store.canvasEditor.selectedNodeIds.isEmpty)
+
+                Button("Create Component") { store.canvasEditor.createComponentFromSelection() }
+                    .keyboardShortcut("k", modifiers: [.command, .option])
+                    .disabled(store.canvasEditor.selectedNodeIds.isEmpty)
+
+                Button("Flatten to Vector") { store.canvasEditor.flattenSelection() }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(store.canvasEditor.selectedNodeIds.isEmpty)
+
+                Divider()
+
+                Button("100% 보기") { store.canvasEditor.zoomTo100() }
+                    .keyboardShortcut("0", modifiers: .command)
+            }
+        }
 
         MenuBarExtra("Design Studio", systemImage: "slider.horizontal.below.square.and.square.filled") {
             StudioMenuBarContent(store: store)
@@ -111,6 +167,11 @@ private struct StudioMenuBarContent: View {
         Button("프로젝트 폴더 추가...") {
             openMainWindow()
             store.macHub?.promptAndRegisterProjectFolder()
+        }
+
+        Button("새 독립 캔버스 (.dwcanvas)") {
+            openMainWindow()
+            store.newStandaloneCanvas()
         }
 
         Button("기기 페어링...") {

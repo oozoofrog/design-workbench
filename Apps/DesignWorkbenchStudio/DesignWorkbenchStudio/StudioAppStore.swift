@@ -4,6 +4,7 @@ import Observation
 import SwiftUI
 
 enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
+    case draw
     case specimen
     case draft
     case scene3D
@@ -12,6 +13,7 @@ enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .draw: "Canvas"
         case .specimen: "Specimen"
         case .draft: "Draft HTML"
         case .scene3D: "3D Scene"
@@ -20,6 +22,7 @@ enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
 
     var systemImage: String {
         switch self {
+        case .draw: "pencil.and.ruler"
         case .specimen: "square.grid.2x2"
         case .draft: "safari"
         case .scene3D: "cube.transparent"
@@ -105,6 +108,7 @@ final class StudioAppStore {
     var showPairingSheet: Bool = false
     var activeDraftSchemeLoader: DraftSchemeHandler.Loader?
     var onRemoteCanvasUpdated: ((StudioSSECanvasUpdated) -> Void)?
+    let canvasEditor = CanvasEditorStore()
     private var lastFocusedActivity: HubProjectActivityState?
     private var dismissedAnnouncementIds: Set<String> = []
     private var pendingFocusedProjectId: String?
@@ -194,6 +198,12 @@ final class StudioAppStore {
     init(client: StudioServerClient = StudioServerClient()) {
         self.defaultClient = client
         self.client = client
+        self.onRemoteCanvasUpdated = { [weak self] updated in
+            guard let self, updated.clientId != self.clientId else { return }
+            Task { @MainActor [weak self] in
+                await self?.reloadActiveProjectCanvas()
+            }
+        }
     }
 
     var selectedCandidate: CandidateDirection? {
@@ -214,7 +224,7 @@ final class StudioAppStore {
     }
 
     var availableStages: [CenterStageMode] {
-        var stages: [CenterStageMode] = [.specimen]
+        var stages: [CenterStageMode] = [.draw, .specimen]
         if !drafts.isEmpty {
             stages.append(.draft)
         }
@@ -394,6 +404,8 @@ final class StudioAppStore {
         let engine = macHub?.workspaceEngine
         #endif
         stopBackgroundTasks()
+        canvasEditor.onSaveProjectCanvas = nil
+        canvasEditor.closeStandalone()
         #if os(macOS)
         if let engine, let closingId {
             Task { await engine.closeProjectSession(projectId: closingId) }
@@ -483,6 +495,7 @@ final class StudioAppStore {
         do {
             let response = try await engine.openProjectSession(projectId: project.projectId)
             applySessionSnapshot(response, initialLoad: true)
+            await loadProjectCanvas(projectId: project.projectId, target: localTarget)
             connectionPhase = .connected
             startLocalEngineEventStream(engine: engine, projectId: project.projectId)
         } catch {
@@ -502,7 +515,25 @@ final class StudioAppStore {
     }
 
     func handleIncomingURL(_ url: URL) {
+        if url.isFileURL && url.pathExtension.lowercased() == "dwcanvas" {
+            openStandaloneCanvas(url: url)
+            return
+        }
         handleIncomingInput(url.absoluteString)
+    }
+
+    func openStandaloneCanvas(url: URL) {
+        disconnect()
+        do {
+            try canvasEditor.openStandaloneFile(url: url)
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func newStandaloneCanvas() {
+        disconnect()
+        canvasEditor.newStandaloneCanvas()
     }
 
     func handleIncomingInput(_ rawInput: String) {
@@ -579,6 +610,7 @@ final class StudioAppStore {
                 let response = try await self.client.fetchSession(target: target)
                 guard !Task.isCancelled else { return }
                 self.applySessionSnapshot(response, initialLoad: true)
+                await self.loadProjectCanvas(projectId: self.focusedProjectId, target: target)
                 self.connectionPhase = .connected
                 self.startSSEStream(for: target)
             } catch is CancellationError {
@@ -606,6 +638,8 @@ final class StudioAppStore {
 
     func disconnect() {
         stopBackgroundTasks()
+        canvasEditor.onSaveProjectCanvas = nil
+        canvasEditor.closeStandalone()
         isSamplePreview = false
         client = defaultClient
         activeDraftSchemeLoader = nil
@@ -649,6 +683,62 @@ final class StudioAppStore {
         activeDraftId = nil
         centerStageMode = .specimen
         isApplyingRemoteState = false
+        canvasEditor.onSaveProjectCanvas = nil
+        canvasEditor.loadProjectCanvasData(nil, fallbackSession: sample, theme: nil)
+    }
+
+    private func loadProjectCanvas(projectId: String?, target: StudioConnectionTarget?) async {
+        configureCanvasPersistence(projectId: projectId, target: target)
+        var loadedData: Data?
+        #if os(macOS)
+        if let engine = macHub?.workspaceEngine, let projectId {
+            loadedData = try? await engine.loadCanvas(projectId: projectId)
+        } else if let target {
+            loadedData = try? await client.fetchCanvas(target: target)
+        }
+        #else
+        if let target {
+            loadedData = try? await client.fetchCanvas(target: target)
+        }
+        #endif
+        canvasEditor.loadProjectCanvasData(loadedData, fallbackSession: session, theme: nil)
+    }
+
+    private func reloadActiveProjectCanvas() async {
+        var loadedData: Data?
+        #if os(macOS)
+        if let engine = macHub?.workspaceEngine, let projectId = focusedProjectId {
+            loadedData = try? await engine.loadCanvas(projectId: projectId)
+        } else if let target = activeTarget {
+            loadedData = try? await client.fetchCanvas(target: target)
+        }
+        #else
+        if let target = activeTarget {
+            loadedData = try? await client.fetchCanvas(target: target)
+        }
+        #endif
+        if let loadedData, let remoteDoc = try? JSONDecoder().decode(CanvasDocument.self, from: loadedData) {
+            canvasEditor.applyRemoteDocument(remoteDoc)
+        }
+    }
+
+    private func configureCanvasPersistence(projectId: String?, target: StudioConnectionTarget?) {
+        canvasEditor.onSaveProjectCanvas = { [weak self] data in
+            guard let self else { return }
+            let cid = self.clientId
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                #if os(macOS)
+                if let engine = self.macHub?.workspaceEngine, let projectId {
+                    _ = try? await engine.saveCanvas(projectId: projectId, data: data, clientId: cid)
+                    return
+                }
+                #endif
+                if let target {
+                    _ = try? await self.client.putCanvas(target: target, canvasData: data, clientId: cid)
+                }
+            }
+        }
     }
 
     func resetDialsToCandidateDefault() {
@@ -879,10 +969,10 @@ final class StudioAppStore {
             } else if response.session.project.platforms.contains(.threeD) {
                 centerStageMode = .scene3D
             } else {
-                centerStageMode = .specimen
+                centerStageMode = .draw
             }
         } else if !availableStages.contains(centerStageMode) {
-            centerStageMode = .specimen
+            centerStageMode = .draw
         }
     }
 

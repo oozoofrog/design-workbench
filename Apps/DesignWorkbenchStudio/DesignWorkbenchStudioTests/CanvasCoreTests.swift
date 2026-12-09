@@ -465,4 +465,66 @@ struct CanvasCoreTests {
         #expect(css.contains("var(--dw-"))
         #expect(css.contains("display: flex"))
     }
+
+    @Test @MainActor func canvasEditorStoreToolCreationUndoPageSwitchStandaloneFileAndConflictSkip() throws {
+        let editor = CanvasEditorStore()
+        let initialRootCount = editor.activePage.rootNodeIds.count
+        let initialNodeCount = editor.activePage.nodes.count
+
+        // 1a. Draw on empty canvas -> adds root layer + undo/redo
+        editor.createNode(tool: .rectangle, rect: CanvasRect(x: 900, y: 900, width: 140, height: 90))
+        #expect(editor.activePage.rootNodeIds.count == initialRootCount + 1)
+        #expect(editor.activePage.nodes.count == initialNodeCount + 1)
+        #expect(editor.history.canUndo)
+
+        editor.undo()
+        #expect(editor.activePage.rootNodeIds.count == initialRootCount)
+        #expect(editor.activePage.nodes.count == initialNodeCount)
+        #expect(editor.history.canRedo)
+
+        editor.redo()
+        #expect(editor.activePage.rootNodeIds.count == initialRootCount + 1)
+
+        // 1b. Draw inside existing top-level frame -> auto-parents under that frame like Figma
+        editor.createNode(tool: .ellipse, rect: CanvasRect(x: 120, y: 120, width: 60, height: 60))
+        #expect(editor.activePage.nodes.count == initialNodeCount + 2)
+        #expect(editor.primarySelectedNode?.parentId != nil)
+
+        // 2. Page management
+        let firstPageId = editor.document.activePageId
+        editor.addPage()
+        #expect(editor.document.pages.count == 2)
+        let secondPageId = editor.document.activePageId
+        #expect(secondPageId != firstPageId)
+        editor.selectPage(firstPageId)
+        #expect(editor.document.activePageId == firstPageId)
+
+        // 3. Standalone .dwcanvas round-trip on disk
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dw-canvas-test-\(UUID().uuidString).dwcanvas")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        editor.newStandaloneCanvas()
+        editor.document.name = "Standalone Smoke"
+        try editor.saveStandaloneFile(to: tempURL)
+        #expect(FileManager.default.fileExists(atPath: tempURL.path))
+
+        let reloaded = CanvasEditorStore()
+        try reloaded.openStandaloneFile(url: tempURL)
+        #expect(reloaded.isStandaloneMode)
+        #expect(reloaded.document.name == "Standalone Smoke")
+
+        // 4. Remote update conflict guard during active drag
+        var remoteDoc = reloaded.document
+        remoteDoc.revision += 5
+        remoteDoc.name = "Remote Updated"
+
+        reloaded.isDragging = true
+        reloaded.applyRemoteDocument(remoteDoc)
+        #expect(reloaded.document.name == "Standalone Smoke")
+
+        reloaded.isDragging = false
+        reloaded.applyRemoteDocument(remoteDoc)
+        #expect(reloaded.document.name == "Remote Updated")
+    }
 }

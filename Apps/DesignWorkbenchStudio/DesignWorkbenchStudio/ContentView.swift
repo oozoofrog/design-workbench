@@ -1,27 +1,66 @@
 import DesignWorkbenchSwiftailKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var store: StudioAppStore
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var showInspector: Bool = true
+    @State private var showLayersSidebar: Bool = true
     @State private var showQRScanner: Bool = false
+    @State private var showStandaloneImporter: Bool = false
+    @State private var showStandaloneExporter: Bool = false
+    @State private var standaloneExportData: Data = Data()
+
+    private var activeTheme: ResolvedStudioTheme? {
+        store.resolvedTheme(systemColorScheme: systemColorScheme)
+    }
+
+    private var navTitle: String {
+        if let session = store.session {
+            return session.project.name
+        }
+        if store.canvasEditor.isStandaloneMode {
+            return store.canvasEditor.document.name
+        }
+        return "Design Studio"
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.session != nil {
                     studioWorkspace
+                } else if store.canvasEditor.isStandaloneMode {
+                    standaloneCanvasWorkspace
                 } else {
                     disconnectedWelcomeView
                 }
             }
-            .navigationTitle(store.session?.project.name ?? "Design Studio")
+            .navigationTitle(navTitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 toolbarContent
+            }
+        }
+        .fileImporter(
+            isPresented: $showStandaloneImporter,
+            allowedContentTypes: [.dwCanvas, .json]
+        ) { result in
+            if case let .success(url) = result {
+                store.openStandaloneCanvas(url: url)
+            }
+        }
+        .fileExporter(
+            isPresented: $showStandaloneExporter,
+            document: CanvasFileDocument(data: standaloneExportData),
+            contentType: .dwCanvas,
+            defaultFilename: "\(store.canvasEditor.document.name).dwcanvas"
+        ) { result in
+            if case let .failure(err) = result {
+                store.actionError = err.localizedDescription
             }
         }
         .sheet(isPresented: $store.showPairingSheet) {
@@ -49,8 +88,16 @@ struct ContentView: View {
 
             Group {
                 switch store.centerStageMode {
+                case .draw:
+                    HStack(spacing: 0) {
+                        if showLayersSidebar {
+                            LayersSidebarView(editor: store.canvasEditor)
+                            Divider()
+                        }
+                        FigmaCanvasView(editor: store.canvasEditor, theme: activeTheme)
+                    }
                 case .specimen:
-                    if let theme = store.resolvedTheme(systemColorScheme: systemColorScheme) {
+                    if let theme = activeTheme {
                         NativeSpecimenView(store: store, theme: theme)
                     }
                 case .draft:
@@ -94,7 +141,31 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .inspector(isPresented: $showInspector) {
-            InspectorPanelView(store: store)
+            if store.centerStageMode == .draw {
+                CanvasInspectorView(editor: store.canvasEditor, studioStore: store, theme: activeTheme)
+                    .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
+            } else {
+                InspectorPanelView(store: store)
+                    .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var standaloneCanvasWorkspace: some View {
+        VStack(spacing: 0) {
+            statusBanners
+            HStack(spacing: 0) {
+                if showLayersSidebar {
+                    LayersSidebarView(editor: store.canvasEditor)
+                    Divider()
+                }
+                FigmaCanvasView(editor: store.canvasEditor, theme: nil)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .inspector(isPresented: $showInspector) {
+            CanvasInspectorView(editor: store.canvasEditor, studioStore: nil, theme: nil)
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
         }
     }
@@ -263,6 +334,35 @@ struct ContentView: View {
                 .padding(.top, 24)
 
                 pairedHubSection
+
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("프로젝트 연결 없이 벡터·Auto Layout·Bezier·컴포넌트 편집을 독립 `.dwcanvas` 문서로 시작할 수 있습니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                store.newStandaloneCanvas()
+                            } label: {
+                                Label("새 캔버스 만들기", systemImage: "pencil.and.ruler")
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                #if os(macOS)
+                                store.canvasEditor.promptAndOpenStandaloneFile()
+                                #else
+                                showStandaloneImporter = true
+                                #endif
+                            } label: {
+                                Label(".dwcanvas 열기...", systemImage: "doc")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                } label: {
+                    Label("독립 벡터 캔버스", systemImage: "scribble.variable")
+                }
 
                 Button("샘플 시안 둘러보기") {
                     store.loadSamplePreview()
@@ -439,10 +539,17 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 320)
+                .frame(maxWidth: 420)
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
+                if store.centerStageMode == .draw {
+                    Button {
+                        showLayersSidebar.toggle()
+                    } label: {
+                        Label("레이어", systemImage: "sidebar.left")
+                    }
+                }
                 if !store.hubProjects.isEmpty {
                     Menu {
                         Button {
@@ -503,8 +610,54 @@ struct ContentView: View {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
             }
+        } else if store.canvasEditor.isStandaloneMode {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    store.canvasEditor.closeStandalone()
+                } label: {
+                    Label("홈", systemImage: "chevron.left")
+                }
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    showLayersSidebar.toggle()
+                } label: {
+                    Label("레이어", systemImage: "sidebar.left")
+                }
+
+                Button {
+                    #if os(macOS)
+                    store.canvasEditor.promptAndSaveStandaloneFile(saveAs: false)
+                    #else
+                    if let data = try? store.canvasEditor.encodedDocumentData() {
+                        standaloneExportData = data
+                        showStandaloneExporter = true
+                    }
+                    #endif
+                } label: {
+                    Label("저장", systemImage: "square.and.arrow.down")
+                }
+
+                Button {
+                    store.canvasEditor.showExportSheet = true
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    showInspector.toggle()
+                } label: {
+                    Label("Inspector", systemImage: "sidebar.right")
+                }
+            }
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    store.newStandaloneCanvas()
+                } label: {
+                    Label("새 캔버스", systemImage: "pencil.and.ruler")
+                }
                 Button {
                     store.showPairingSheet = true
                 } label: {
