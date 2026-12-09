@@ -402,7 +402,7 @@ enum CanvasExporters {
             let escaped = textData.content.replacingOccurrences(of: "\"", with: "\\\"")
             lines.append("\(indent)Text(\"\(escaped)\")")
             if let tok = textData.textStyleTokenRef {
-                lines.append("\(indent)    .font(.system(size: \(Int(CanvasTokenBinding.resolvedTypography(for: textData, theme: theme).fontSize)), weight: .\(textData.fontWeight.rawValue))) // token: \(tok.rawValue)")
+                lines.append("\(indent)    .font(DesignTokens.Typography.\(tok.rawValue))")
             } else {
                 lines.append("\(indent)    .font(.system(size: \(Int(textData.fontSize)), weight: .\(textData.fontWeight.rawValue)))")
             }

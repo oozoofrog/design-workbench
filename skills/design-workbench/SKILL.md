@@ -26,24 +26,27 @@ Use this skill when starting UI/3D design from scratch or unifying an existing p
    - **Anti-slop default rule**: Do NOT default to 1st-wave purple/indigo SaaS gradients (`#6366F1`/`#8B5CF6`) or 2nd-wave warm-cream (`#F4F1EA`) + terracotta (`#D97757`) unless the user explicitly requested them.
    - If `platforms` includes `"3d"`, follow `references/3d-design-contract.md` strictly for every candidate's `default3D`.
 
-## Phase 3: Native Design Studio Co-Design
-1. Start a review with the native Swift `design-workbench` CLI (no Node.js, no Web UI, no tunnels). The Mac **Design Studio** app embeds an always-on Hub; paired iPhone/iPad clients see the same catalog.
+## Phase 3: Native Design Studio Co-Design & Interactive Vector Canvas
+1. Register and open the project with the native Swift `design-workbench` CLI (no Node.js, no Web UI, no localhost HTTP server). Mac **Design Studio** reads project files directly via `LocalWorkspaceEngine` and syncs with paired iPhone/iPad clients over 1-time Swiftail pairing.
    ```sh
-   # Register the project with the Mac Hub and start a review server
-   design-workbench review --project <dir> [--draft docs/design/draft.html] [--remotedebug] [--rd-project <name|path>] [--ttl 120] [--wait] [--json]
+   # Register the project in the Mac catalog and open Design Studio
+   design-workbench open --project <dir> [--draft docs/design/draft.html] [--wait] [--json]
+   # (`review` and `studio` remain CLI aliases for `open`)
 
-   # Persistent Mac Hub catalog registration & on-demand wake (zero deep links)
-   design-workbench hub register --project <dir> [--draft docs/design/draft.html] [--wake] [--json]
-   design-workbench hub [wake|list|status] [--project <dir>] [--json]
+   # Persistent Mac catalog management (zero deep links)
+   design-workbench hub [register|list|status] [--project <dir>] [--draft docs/design/draft.html] [--json]
+
+   # Interactive Canvas document schema validation, inspection, and headless export
+   design-workbench canvas [init|validate|inspect|export] [--project <dir>] [--format svg|swiftui|css] [--out <path>] [--json]
 
    # Approve Xcode MCP folder gates without interactive sudo prompts (via kc-secret)
    design-workbench host-gate --action xcode-mcp-allow-folder --path <dir> --reason <text> --json
    ```
-   - `session.drafts` (optional array of `{ id, label, path, candidateId?, entryPoint? }`) or repeatable `--draft <path>` mounts project-local HTML/bundle prototypes as a Draft Prototype tab inside Design Studio. Paths escaping `projectDir` are rejected.
-   - **Always-On Mac Menu Bar Hub & Persistent Catalog**: On macOS, **Design Studio** (`Apps/DesignWorkbenchStudio`, `MacStudioHub`) runs a persistent menu bar hub (`127.0.0.1:4389`, discovered via `0600` `~/Library/Application Support/design-workbench/hub.json`) with an atomic `0600` project catalog (`projects.json`) and on-demand wake of idle projects (`OnDemandWakeCoordinator`, which runs the native `design-workbench review` binary). Running `design-workbench hub register --project <dir> --wake`, `review`, or picking a folder inside Mac **Design Studio** registers the project so Mac and paired iPhone/iPad clients see and wake it directly.
-   - **1-Time Swiftail Tailnet Pairing**: The Hub embeds a `Swiftail` tailnet node (`DesignWorkbenchSwiftailKit`). An iPhone/iPad scans the Mac's `design-workbench://pair#...` QR once (port `4747`); all later HTTP/SSE traffic runs over Tailnet port `4748` with no per-session URLs, tokens, tunnels, or VPN extension. There are no manual-URL, `cloudflared`, or LAN fallbacks: if the device is not paired, pair it first.
-   - Real-time SSE and live-state patches sync dial adjustments, candidate switches, notes, and `.design-env` / mounted draft edits live between the review server and the SwiftUI **Design Studio** app.
-2. Walk the user through comparing the live specimens (and mounted Draft Prototype) side by side (Web + Apple Native schematic + interactive 3D stage), adjusting the plain-language dials (정보 밀도, 온도감, 경계 선명도, 모서리 촉감, 움직임, plus 3D 조명/재질/카메라/모션 예산), tagging rejected patterns ("이런 건 빼주세요"), and adding plain notes.
+   - `session.drafts` (optional array of `{ id, label, path, candidateId?, entryPoint? }`) or repeatable `--draft <path>` mounts project-local HTML/bundle prototypes inside Design Studio's Draft tab (`dw-draft://`). Paths escaping `projectDir` are rejected.
+   - **Zero-HTTP Mac Engine & 1-Time Swiftail Pairing**: On macOS, **Design Studio** runs `LocalWorkspaceEngine` backed directly by `.design-env/` (`session.json`, `canvas.json`, `feedback.json`, `decisions.json`) and atomic `0600` `projects.json`, exposing Swiftail ports `4747`/`4748` for paired iPhone/iPad sync with zero `127.0.0.1` HTTP listeners.
+   - **Native Figma-Grade Canvas (`Canvas` stage + `.dwcanvas`)**: Users can sketch or refine layouts in the Canvas tab using Frames, Auto Layout, cubic Bezier Pen & freehand Pencil paths, CSG Boolean ops, Components/Overrides, and live semantic token bindings, syncing straight to `.design-env/canvas.json`.
+   - `ProjectDecisionWatcher` monitors `.design-env/` for `decisions.json` and `feedback.json` changes cleanly without running a local HTTP server.
+2. Walk the user through comparing the Canvas boards, live specimens, mounted Draft Prototype, and interactive 3D stage while adjusting the plain-language dials (정보 밀도, 온도감, 경계 선명도, 모서리 촉감, 움직임, plus 3D 조명/재질/카메라/모션 예산), tagging rejected patterns ("이런 건 빼주세요"), and adding plain notes.
 3. Handle the user's Studio or RemoteDebug outcome:
    - **Approve & Compile** (`.design-env/decisions.json` saved, `status: "finalized"`): Design Studio's **승인 · 확정** automatically runs the compiler, or proceed to Phase 4 to verify.
    - **Revise / Round 2 refinement** (`.design-env/feedback.json` saved with `decision: "revise"`, `status: "feedback_received"`): Read `feedback.json`, increment `session.round`, refine the 2–3 candidates around the user's notes and rejects, overwrite `.design-env/session.json`, and invite the user to reopen the project in Design Studio.

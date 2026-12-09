@@ -32,11 +32,11 @@ xcodebuild -project Apps/DesignWorkbenchStudio/DesignWorkbenchStudio.xcodeproj \
 mkdir -p /tmp/my-synth-app
 design-workbench init --project /tmp/my-synth-app --example
 
-# 4. 프로젝트를 Mac Design Studio Hub에 등록하고 검토 시작
-design-workbench review --project /tmp/my-synth-app
+# 4. 프로젝트를 Mac Design Studio 카탈로그에 등록하고 바로 열기
+design-workbench open --project /tmp/my-synth-app
 ```
 
-Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에서 프로젝트를 골라 후보를 비교하고 다이얼을 조정한 뒤 **승인 · 확정**을 누르면 `.design-env/decisions.json` 저장과 동시에 전체 디자인 환경이 컴파일됩니다.
+Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에서 프로젝트를 골라 **Canvas** 탭에서 직접 디자인을 편집하거나 후보를 비교하고 다이얼을 조정한 뒤 **승인 · 확정**을 누르면 `.design-env/decisions.json` 저장과 동시에 전체 디자인 환경이 컴파일됩니다. 프로젝트 세션 없이 독립 `.dwcanvas` 문서를 열거나 새로 그릴 수도 있습니다.
 
 ---
 
@@ -48,8 +48,8 @@ Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에�
    에이전트가 기존 코드베이스를 먼저 확인한 뒤, 디자인 전문 용어 없이 4–5가지 질문(30초 목표, 대상 플랫폼, 닮고 싶은 사물/공간, 실제 문구·긴 문자열·빈 상태·오류 상태)으로 요구사항을 정리합니다. 일상 표현과 토큰 축의 매핑은 [plain-language-interview.md](skills/design-workbench/references/plain-language-interview.md)를 따릅니다.
 2. **Phase 2 — 실제 문구 기반 2–3개 대조 후보 생성**  
    Lorem Ipsum 없이 실제 서비스 문구로 `.design-env/session.json`을 작성합니다. 1세대 보라 SaaS 그라데이션(`#6366F1`/`#8B5CF6`)이나 2세대 베이지(`#F4F1EA`)+테라코타(`#D97757`) 클리셰를 기본값으로 쓰지 않으며, `3d` 플랫폼이 포함되면 [3d-design-contract.md](skills/design-workbench/references/3d-design-contract.md) 계약을 준수합니다.
-3. **Phase 3 — 네이티브 Design Studio에서 실시간 비교·조율**  
-   `design-workbench review --project <dir> [--draft <path>]`를 실행하면 URL이나 토큰 없이 Mac **Design Studio** Hub 목록(및 1회 페어링된 iPhone/iPad)에 프로젝트가 나타납니다. 마운트된 시안 탭, 네이티브 스페시멘, Apple macOS 스키매틱, SceneKit 3D 뷰포트를 동시에 보며 2D/3D 다이얼을 조율합니다. 결정 막대는 네 가지 결과를 제공합니다.
+3. **Phase 3 — 네이티브 Design Studio 실시간 비교 · 벡터 캔버스 편집**  
+   `design-workbench open --project <dir> [--draft <path>]` (`review` / `studio` 별칭 지원)를 실행하면 **내부 localhost HTTP 서버 없이** Mac **Design Studio**(`LocalWorkspaceEngine`)가 `.design-env/` 파일을 직접 읽고, 1회 페어링된 iPhone/iPad와 프로젝트를 동기화합니다. Specimen, Draft HTML, SceneKit 3D 뷰와 함께 기본 탑재된 **Canvas** 무대에서 무한 확대·축소, 스마트 스냅 가이드, Frame/Auto Layout(Hug·Fill·Wrap), Bezier 펜·프리핸드, CSG Boolean 연산, 컴포넌트 마스터/인스턴스 오버라이드, 디자인 토큰 라이브 바인딩, SVG/PNG/PDF/SwiftUI/CSS 내보내기를 네이티브로 수행합니다. 결정 막대는 네 가지 결과를 제공합니다.
    - **수정 요청** → `.design-env/feedback.json` (다음 라운드)
    - **승인 · 확정** → `.design-env/decisions.json` + 전체 컴파일
    - **반려** → `decision: "reject"` 기록, **보류** → 검토를 열어 둔 채 유지
@@ -62,24 +62,25 @@ Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에�
 
 ```sh
 design-workbench init [--project <dir>] [--example] [--no-hub]
-design-workbench review [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-design-workbench studio [--project <dir>] [--draft <paths...>] [--port <n>] [--ttl <minutes>] [--token <token>] [--transport hub|local|auto] [--no-hub] [--remotedebug] [--rd-project <name|path>] [--wait] [--json]
-design-workbench hub [register|wake|list|status] [--project <dir>] [--draft <paths...>] [--wake] [--ttl <minutes>] [--json]
+design-workbench open [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+design-workbench studio [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+design-workbench review [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
+design-workbench hub [register|list|status] [--project <dir>] [--draft <paths...>] [--json]
+design-workbench canvas [init|validate|inspect|export] [--project <dir>] [--file <path>] [--format svg|swiftui|css] [--out <path>] [--force] [--json]
 design-workbench compile [--project <dir>]
 design-workbench sync-check [--project <dir>]
 design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
 design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
 ```
 
-> CLI 표면은 `Packages/DesignWorkbench`가 소유합니다. 정확한 플래그는 `design-workbench --help`를 기준으로 합니다.
+> CLI 표면은 `Packages/DesignWorkbench`가 소유합니다. 정확한 플래그는 `design-workbench --help`를 기준으로 합니다. 구형 로컬 HTTP 서버/터널 플래그(`--port`, `--token`, `--ttl`, `--wake`, `--transport`, `--remote`)는 제거되었습니다.
 
-### 네이티브 아키텍처: Mac Hub + 1회 Swiftail 페어링
+### 네이티브 아키텍처: 직접 파일 엔진 + 1회 Swiftail 페어링 + 피그마급 Canvas
 
-- **Mac `Design Studio.app` = 상시 Hub** (`Apps/DesignWorkbenchStudio`, `MacStudioHub`): 메뉴 막대에 상주하며 loopback(`127.0.0.1:4389`, `0600` `~/Library/Application Support/design-workbench/hub.json`으로 탐색)에서 대기하고, 원자적 `0600` 프로젝트 카탈로그(`projects.json`)와 온디맨드 깨우기 코디네이터를 가집니다. 유휴 프로젝트는 네이티브 `design-workbench review` 바이너리(`~/.local/bin/design-workbench`, `/opt/homebrew/bin`, `/usr/local/bin`)를 실행해 깨웁니다. 카탈로그 로더는 `projects.json`만 읽고 프로젝트 폴더를 조사하지 않습니다(macOS 외장 볼륨 TCC 프롬프트 방지).
-- **1회 Swiftail Tailnet 페어링**: Hub는 [Swiftail](https://github.com/oozoofrog/Swiftail) `TailnetNode`(`Packages/DesignWorkbenchSwiftail` → `DesignWorkbenchSwiftailKit`)를 내장합니다. iPhone/iPad가 Mac의 `design-workbench://pair#...` QR을 한 번 스캔하면(포트 `4747`), 이후 모든 프로젝트 트래픽(HTTP + SSE)이 Tailnet 포트 `4748`로 다중화됩니다. iOS VPN 확장, 세션별 터널, URL, 토큰이 필요 없습니다.
-- **허용 딥링크**: `design-workbench://pair#...`(페어링 오퍼)와 `design-workbench://session?project=<id>`(Hub 프로젝트 열기)만 허용합니다. 수동 URL, `design-workbench://connect?...`, `http(s)://` 링크는 거부합니다.
-- **시안 마운트 (`--draft` / `session.drafts`)**: 프로젝트 내부 HTML 시안 또는 정적 번들을 네이티브 시안 탭(iOS는 `dw-draft://` 스킴의 WKWebView)에서 렌더링합니다. 프로젝트 외부 경로·심볼릭 링크 탈출은 차단됩니다.
-- **실시간 동기화**: SSE와 live-state 패치로 후보 선택, 2D/3D 다이얼, 제외 패턴, 메모, `.design-env`·시안 파일 변경이 CLI 검토 서버와 SwiftUI **Design Studio** 앱(macOS·iPadOS·iOS) 사이에서 즉시 동기화됩니다.
+- **로컬 HTTP 서버 제로 (`LocalWorkspaceEngine`)**: `Design Studio.app`(`Apps/DesignWorkbenchStudio`)은 `127.0.0.1` 리스닝 소켓 없이 `.design-env/`(`session.json`, `canvas.json`, `feedback.json`, `decisions.json`)와 원자적 `0600` 프로젝트 카탈로그(`projects.json`)를 인프로세스로 직접 읽고 씁니다.
+- **1회 Swiftail Tailnet 페어링**: Hub는 [Swiftail](https://github.com/oozoofrog/Swiftail) `TailnetNode`(`Packages/DesignWorkbenchSwiftail` → `DesignWorkbenchSwiftailKit`)를 내장합니다. iPhone/iPad가 Mac의 `design-workbench://pair#...` QR을 한 번 스캔하면(포트 `4747`), 이후 모든 프로젝트와 캔버스 동기화가 Tailnet 포트 `4748`로 `LocalWorkspaceEngine`에 직접 전달됩니다.
+- **피그마급 네이티브 Canvas (`CanvasCore` + `CanvasUI` + `.dwcanvas`)**: `.design-env/canvas.json`(디자인 토큰/다이얼 라이브 바인딩 및 Mac↔iPad 실시간 동기화)과 독립 `.dwcanvas` 문서를 모두 지원하며, SwiftUI `Canvas` + CoreGraphics/CoreText 기반 렌더링과 SVG·PNG(`@1x/@2x/@3x`)·벡터 PDF·SwiftUI·CSS/HTML 내보내기를 제공합니다.
+- **시안 마운트 (`--draft` / `session.drafts`)**: 프로젝트 내부 HTML 시안 또는 정적 번들을 네이티브 시안 탭(`LocalWorkspaceEngine`과 Tailnet 백엔드의 샌드박스 `dw-draft://` 스킴)에서 렌더링합니다. 프로젝트 외부 경로·심볼릭 링크 탈출은 차단됩니다.
 
 ### 컴파일 산출물 (Compiled Design Environment)
 
@@ -96,6 +97,8 @@ design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-
 | `.design-env/generated/3d/scene-tokens.ts` | Three.js / React Three Fiber 타입 안전 씬 토큰 및 `prefersReducedMotion3D()` |
 | `.design-env/generated/3d/RealitySceneTokens.swift` | RealityKit / SceneKit `PhysicallyBasedMaterial` 스펙, 조명, 카메라, 프레임 예산 |
 | `.design-env/allowlist.json` | 예외 허용 규칙(`ruleId`, `path`, `reason`) — 미사용 항목 자동 감지 |
+| `.design-env/canvas.json` | 선택적 피그마급 벡터 캔버스 문서 (`Canvas` 탭 또는 `canvas init` 생성) |
+| `.design-env/generated/canvas/*` | `.design-env/canvas.json`에서 컴파일된 SVG, SwiftUI(`GeneratedCanvasView.swift`), HTML/CSS |
 | `.agents/skills/<slug>-design/SKILL.md` | 후속 코딩 에이전트용 프로젝트 맞춤형 디자인 스킬 |
 
 ### 결정론적 린터 규칙 (Deterministic Linter)

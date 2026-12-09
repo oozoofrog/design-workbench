@@ -115,6 +115,28 @@ public enum DesignCompiler {
         let skillPath = DWPath.join(absProject, ".agents", "skills", "\(decisions.project.slug)-design", "SKILL.md")
         try record(skillPath, EmitSkill.projectDesignSkillMd(decisions, tokens, tokens3d))
 
+        // 8. Optional vector canvas artifact compilation (.design-env/canvas.json)
+        let canvasPath = DWPath.join(envDir, "canvas.json")
+        if DWPath.exists(canvasPath) {
+            let canvasDoc: CanvasDocumentModel
+            switch try CanvasValidator.loadAndValidate(at: canvasPath) {
+            case .success(let doc):
+                canvasDoc = doc
+            case .failure(let failure):
+                throw DesignWorkbenchError("Invalid .design-env/canvas.json:\n\(failure.description)")
+            }
+            let canvasOutDir = DWPath.join(envDir, "generated", "canvas")
+            try record(DWPath.join(canvasOutDir, "canvas.svg"), CanvasCodegen.exportSVG(canvasDoc, tokens: tokens))
+            if platforms.contains(.apple) {
+                try record(DWPath.join(canvasOutDir, "GeneratedCanvasView.swift"), CanvasCodegen.exportSwiftUI(canvasDoc, tokens: tokens))
+            }
+            if platforms.contains(.web) {
+                let webCanvas = CanvasCodegen.exportCSS(canvasDoc, tokens: tokens)
+                try record(DWPath.join(canvasOutDir, "canvas.html"), webCanvas.html)
+                try record(DWPath.join(canvasOutDir, "canvas.css"), webCanvas.css)
+            }
+        }
+
         return CompileResult(projectDir: absProject, writtenFiles: written, tokens: tokens, tokens3d: tokens3d)
     }
 }

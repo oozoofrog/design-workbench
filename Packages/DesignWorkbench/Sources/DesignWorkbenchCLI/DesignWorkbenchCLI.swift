@@ -32,6 +32,7 @@ func printHelp() {
       design-workbench studio [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
       design-workbench review [--project <dir>] [--draft <paths...>] [--wait] [--timeout <sec>] [--no-open] [--no-hub] [--json]
       design-workbench hub [register|list|status] [--project <dir>] [--draft <paths...>] [--json]
+      design-workbench canvas [init|validate|inspect|export] [--project <dir>] [--file <path>] [--format svg|swiftui|css] [--out <path>] [--force] [--json]
       design-workbench compile [--project <dir>]
       design-workbench sync-check [--project <dir>]
       design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
@@ -117,13 +118,22 @@ func runInit(_ args: [String], projectDir: String) async throws {
     let envDir = DWPath.join(projectDir, ".design-env")
     let sessionPath = DWPath.join(envDir, "session.json")
     try DWFile.mkdirp(envDir)
+    let sessionSpec: SessionSpec?
     if args.contains("--example") {
         try DWFile.writeText(sessionPath, ExampleSessionFixture.audioSynthSessionJSON)
+        sessionSpec = try? JSONDecoder().decode(SessionSpec.self, from: Data(ExampleSessionFixture.audioSynthSessionJSON.utf8))
         writeStdout("Initialized multi-platform example session at \(sessionPath)")
     } else {
         let starter = ExampleSessionFixture.buildStarterSession(projectDir: projectDir)
         try DWFile.writeText(sessionPath, DWJSON.prettyString(starter))
+        sessionSpec = starter
         writeStdout("Initialized starter session at \(sessionPath)")
+    }
+    let canvasPath = DWPath.join(envDir, "canvas.json")
+    if !DWPath.exists(canvasPath) {
+        let starterCanvas = CanvasStarterBuilder.fromSession(sessionSpec)
+        try DWFile.writeText(canvasPath, DWJSON.prettyString(starterCanvas))
+        writeStdout("Initialized starter vector canvas at \(canvasPath)")
     }
     if !args.contains("--no-hub") && ProcessInfo.processInfo.environment["DESIGN_WORKBENCH_NO_HUB"] != "1" {
         _ = try? ProjectCatalogStore.registerProject(projectDir: projectDir)
@@ -298,6 +308,153 @@ func runHub(_ args: [String], projectDir: String) async throws {
     }
 }
 
+func runCanvas(_ args: [String], projectDir: String) throws {
+    let asJson = args.contains("--json")
+    let subArg = args.count > 1 && !args[1].hasPrefix("-") ? args[1] : "inspect"
+    let absProject = DWPath.resolve(projectDir)
+    let targetPath = parseFlag(args, "--file").map { DWPath.resolve($0) }
+        ?? DWPath.join(absProject, ".design-env", "canvas.json")
+
+    switch subArg {
+    case "init":
+        let force = args.contains("--force")
+        if DWPath.exists(targetPath) && !force {
+            throw CLIError("Canvas already exists at \(targetPath). Pass --force to overwrite.")
+        }
+        let sessionPath = DWPath.join(absProject, ".design-env", "session.json")
+        let session: SessionSpec? = DWPath.exists(sessionPath)
+            ? (try? JSONDecoder().decode(SessionSpec.self, from: Data(contentsOf: URL(fileURLWithPath: sessionPath))))
+            : nil
+        let doc = CanvasStarterBuilder.fromSession(session)
+        try DWFile.mkdirp(URL(fileURLWithPath: targetPath).deletingLastPathComponent().path)
+        try DWFile.writeText(targetPath, DWJSON.prettyString(doc))
+        if asJson {
+            writeStdout(prettyJSON(JSONValue.object([
+                "ok": .bool(true),
+                "path": .string(targetPath),
+                "pages": .number(Double(doc.pages.count)),
+                "nodes": .number(Double(doc.activePage.nodes.count)),
+            ])))
+        } else {
+            writeStdout("Initialized canvas at \(targetPath) (\(doc.activePage.nodes.count) nodes)")
+        }
+
+    case "validate":
+        guard DWPath.exists(targetPath) else {
+            throw CLIError("Missing canvas file at \(targetPath). Run `design-workbench canvas init` first.")
+        }
+        switch try CanvasValidator.loadAndValidate(at: targetPath) {
+        case .success(let doc):
+            if asJson {
+                writeStdout(prettyJSON(JSONValue.object([
+                    "ok": .bool(true),
+                    "schemaVersion": .number(Double(doc.schemaVersion)),
+                    "revision": .number(Double(doc.revision)),
+                    "pages": .number(Double(doc.pages.count)),
+                    "activePageNodes": .number(Double(doc.activePage.nodes.count)),
+                ])))
+            } else {
+                writeStdout("OK: \(targetPath) (schema v\(doc.schemaVersion), \(doc.pages.count) page(s), \(doc.activePage.nodes.count) node(s))")
+            }
+        case .failure(let failure):
+            if asJson {
+                writeStdout(prettyJSON(JSONValue.object([
+                    "ok": .bool(false),
+                    "errors": .array(failure.errors.map { .string($0) }),
+                ])))
+                exit(1)
+            }
+            throw CLIError("Invalid canvas file \(targetPath):\n\(failure.description)")
+        }
+
+    case "inspect":
+        guard DWPath.exists(targetPath) else {
+            throw CLIError("Missing canvas file at \(targetPath).")
+        }
+        guard case let .success(doc) = try CanvasValidator.loadAndValidate(at: targetPath) else {
+            throw CLIError("Invalid canvas schema at \(targetPath). Run `design-workbench canvas validate` for details.")
+        }
+        let page = doc.activePage
+        if asJson {
+            let rootsJSON: [JSONValue] = page.rootNodeIds.compactMap { rid in
+                guard let node = page.nodes[rid] else { return nil }
+                return .object([
+                    "id": .string(node.id.uuidString),
+                    "name": .string(node.name),
+                    "width": .number(node.frame.width),
+                    "height": .number(node.frame.height),
+                    "children": .number(Double(node.childIds.count)),
+                ])
+            }
+            writeStdout(prettyJSON(JSONValue.object([
+                "ok": .bool(true),
+                "name": .string(doc.name),
+                "revision": .number(Double(doc.revision)),
+                "pages": .number(Double(doc.pages.count)),
+                "activePage": .string(page.name),
+                "totalNodes": .number(Double(page.nodes.count)),
+                "roots": .array(rootsJSON),
+            ])))
+        } else {
+            writeStdout("Canvas: \(doc.name) (rev \(doc.revision), \(doc.pages.count) page(s))")
+            writeStdout("Active Page: \(page.name) — \(page.nodes.count) node(s), \(page.rootNodeIds.count) root(s)")
+            for rid in page.rootNodeIds {
+                if let n = page.nodes[rid] {
+                    writeStdout("  • \(n.name) (\(Int(n.frame.width))×\(Int(n.frame.height)), children: \(n.childIds.count))")
+                }
+            }
+        }
+
+    case "export":
+        guard DWPath.exists(targetPath) else {
+            throw CLIError("Missing canvas file at \(targetPath).")
+        }
+        let doc: CanvasDocumentModel
+        switch try CanvasValidator.loadAndValidate(at: targetPath) {
+        case .success(let valid): doc = valid
+        case .failure(let fail): throw CLIError("Invalid canvas file:\n\(fail.description)")
+        }
+        let format = (parseFlag(args, "--format") ?? "svg").lowercased()
+        let tokensPath = DWPath.join(absProject, ".design-env", "tokens.json")
+        let tokens: DtcgTokens? = DWPath.exists(tokensPath)
+            ? (try? JSONDecoder().decode(DtcgTokens.self, from: Data(contentsOf: URL(fileURLWithPath: tokensPath))))
+            : nil
+
+        let outputText: String
+        switch format {
+        case "svg":
+            outputText = CanvasCodegen.exportSVG(doc, tokens: tokens)
+        case "swiftui":
+            outputText = CanvasCodegen.exportSwiftUI(doc, tokens: tokens)
+        case "css":
+            let css = CanvasCodegen.exportCSS(doc, tokens: tokens)
+            outputText = "/* HTML */\n\(css.html)\n/* CSS */\n\(css.css)"
+        default:
+            throw CLIError("Unsupported --format \"\(format)\" (expected svg, swiftui, or css).")
+        }
+
+        if let outPath = parseFlag(args, "--out") {
+            let resolvedOut = DWPath.resolve(outPath)
+            try DWFile.mkdirp(URL(fileURLWithPath: resolvedOut).deletingLastPathComponent().path)
+            try DWFile.writeText(resolvedOut, outputText)
+            if asJson {
+                writeStdout(prettyJSON(JSONValue.object([
+                    "ok": .bool(true),
+                    "format": .string(format),
+                    "out": .string(resolvedOut),
+                ])))
+            } else {
+                writeStdout("Exported \(format) -> \(resolvedOut)")
+            }
+        } else {
+            writeStdout(outputText)
+        }
+
+    default:
+        throw CLIError("Unknown canvas subcommand \"\(subArg)\" (expected init, validate, inspect, or export).")
+    }
+}
+
 func runLint(_ args: [String], projectDir: String) -> Never {
     let targets = parseMultiFlag(args, "--target")
     let report = DesignLinter.lintProject(LintOptions(
@@ -378,6 +535,8 @@ struct DesignWorkbenchCLI {
                 try await runOpen(args, projectDir: projectDir)
             case "hub":
                 try await runHub(args, projectDir: projectDir)
+            case "canvas":
+                try runCanvas(args, projectDir: projectDir)
             case "compile":
                 let res = try DesignCompiler.compileDesignEnvironment(projectDir: projectDir)
                 writeStdout("Compiled Design Environment (\(res.writtenFiles.count) files):")

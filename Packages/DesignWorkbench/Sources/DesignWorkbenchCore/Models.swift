@@ -47,7 +47,7 @@ public enum FeedbackDecisionIntent: String, Codable, Sendable, Equatable, Hashab
 }
 
 /// Ordered semantic color keys (canonical emission order).
-public enum SemanticColorKey: String, CaseIterable, Sendable {
+public enum SemanticColorKey: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case canvas
     case surface
     case surfaceElevated
