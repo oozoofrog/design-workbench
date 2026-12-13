@@ -26,6 +26,10 @@ public enum SchemaValidator {
     static let materialFeels: Set<String> = Set(MaterialFeel.allCases.map(\.rawValue))
     static let cameraPerspectives: Set<String> = Set(CameraPerspective.allCases.map(\.rawValue))
     static let motionBudgets: Set<String> = Set(MotionBudget3D.allCases.map(\.rawValue))
+    static let layoutNavigationPatterns: Set<String> = Set(LayoutNavigationPattern.allCases.map(\.rawValue))
+    static let layoutSurfaceTreatments: Set<String> = Set(LayoutSurfaceTreatment.allCases.map(\.rawValue))
+    static let layoutContentPatterns: Set<String> = Set(LayoutContentPattern.allCases.map(\.rawValue))
+    static let layoutViewportFocuses: Set<String> = Set(LayoutViewportFocus.allCases.map(\.rawValue))
     static let scenePresets: Set<String> = ["hardware-synth", "spatial-instrument", "architectural-object"]
 
     static let hexColorRegex = JSRegex("^#[0-9a-fA-F]{6}$")
@@ -84,7 +88,7 @@ public enum SchemaValidator {
     }
 
     static func isPositiveInteger(_ val: Any?) -> Bool {
-        guard let n = RawJSON.number(val), n.isFinite, n == n.rounded(), n >= 1 else { return false }
+        guard let n = RawJSON.number(val), let i = Int(exactly: n), i >= 1 else { return false }
         return true
     }
 
@@ -290,6 +294,29 @@ public enum SchemaValidator {
         } else if RawJSON.isDefined(rec, "default3D") {
             validateDials3D(rec["default3D"], "\(path).default3D", &errors)
         }
+
+        if RawJSON.isDefined(rec, "layoutProfile") {
+            validateLayoutProfile(rec["layoutProfile"], "\(path).layoutProfile", &errors)
+        }
+    }
+
+    static func validateLayoutProfile(_ val: Any?, _ path: String, _ errors: inout [String]) {
+        guard let rec = RawJSON.record(val) else {
+            errors.append("\(path) must be an object")
+            return
+        }
+        if !(RawJSON.string(rec["navigation"]).map(layoutNavigationPatterns.contains) ?? false) {
+            errors.append("\(path).navigation is invalid")
+        }
+        if !(RawJSON.string(rec["surfaceTreatment"]).map(layoutSurfaceTreatments.contains) ?? false) {
+            errors.append("\(path).surfaceTreatment is invalid")
+        }
+        if !(RawJSON.string(rec["contentLayout"]).map(layoutContentPatterns.contains) ?? false) {
+            errors.append("\(path).contentLayout is invalid")
+        }
+        if !(RawJSON.string(rec["viewportFocus"]).map(layoutViewportFocuses.contains) ?? false) {
+            errors.append("\(path).viewportFocus is invalid")
+        }
     }
 
     static func validateRelativeSafePath(_ val: Any?, _ fieldPath: String, _ errors: inout [String]) {
@@ -315,7 +342,19 @@ public enum SchemaValidator {
         value.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
     }
 
-    static func validateSessionDrafts(_ val: Any?, _ errors: inout [String]) {
+    static func normalizeDraftTargetKey(path: String, entryPoint: String?) -> String {
+        let normPath = splitPathSegments(jsTrim(path)).filter { !$0.isEmpty && $0 != "." }.joined(separator: "/")
+        let normEntry = entryPoint.map {
+            splitPathSegments(jsTrim($0)).filter { !$0.isEmpty && $0 != "." }.joined(separator: "/")
+        } ?? ""
+        return "\(normPath)#\(normEntry)"
+    }
+
+    static func validateSessionDrafts(
+        _ val: Any?,
+        validCandidateIds: Set<String> = [],
+        _ errors: inout [String]
+    ) {
         guard let arr = RawJSON.array(val) else {
             errors.append("drafts must be an array")
             return
@@ -324,6 +363,7 @@ public enum SchemaValidator {
             errors.append("drafts must contain at most 16 items")
         }
         var seenIds = Set<String>()
+        var targetOwnerByKey: [String: String] = [:]
         for (idx, d) in arr.enumerated() {
             let p = "drafts[\(idx)]"
             guard let rec = RawJSON.record(d) else {
@@ -341,13 +381,290 @@ public enum SchemaValidator {
             }
             checkNonEmptyString(rec["label"], "\(p).label", &errors)
             validateRelativeSafePath(rec["path"], "\(p).path", &errors)
+            var candidateIdValue: String?
             if RawJSON.isDefined(rec, "candidateId") {
                 checkNonEmptyString(rec["candidateId"], "\(p).candidateId", &errors)
+                if let cid = RawJSON.string(rec["candidateId"]).map(jsTrim), !cid.isEmpty {
+                    candidateIdValue = cid
+                    if !validCandidateIds.isEmpty && !validCandidateIds.contains(cid) {
+                        errors.append("\(p).candidateId \"\(cid)\" does not match any candidate id")
+                    }
+                }
             }
             if RawJSON.isDefined(rec, "entryPoint") {
                 validateRelativeSafePath(rec["entryPoint"], "\(p).entryPoint", &errors)
             }
+            if let cid = candidateIdValue, let rawPath = RawJSON.string(rec["path"]), !jsTrim(rawPath).isEmpty {
+                let targetKey = normalizeDraftTargetKey(path: rawPath, entryPoint: RawJSON.string(rec["entryPoint"]))
+                if let existingOwner = targetOwnerByKey[targetKey], existingOwner != cid {
+                    errors.append(
+                        "\(p) shares the same draft file (\(targetKey)) across distinct candidates \"\(existingOwner)\" and \"\(cid)\"; each candidate must render its own structural draft"
+                    )
+                } else {
+                    targetOwnerByKey[targetKey] = cid
+                }
+            }
         }
+    }
+
+    // MARK: Inter-candidate structural diversity
+
+    private struct CandidateDiversitySummary {
+        let index: Int
+        let id: String
+        let density: Double
+        let borderClarity: Double
+        let roundness: Double
+        let displayFontPrimary: String
+        let bodyFontPrimary: String
+        let appleFontDesign: String
+        let baseSizePx: Double
+        let scaleRatio: Double
+        let layoutNav: String?
+        let layoutSurface: String?
+        let layoutContent: String?
+        let layoutFocus: String?
+        let lightingMood: String?
+        let materialFeel: String?
+        let cameraPerspective: String?
+
+        var hasLayoutProfile: Bool {
+            layoutNav != nil && layoutSurface != nil && layoutContent != nil && layoutFocus != nil
+        }
+
+        func sharesLayoutArchetype(with other: CandidateDiversitySummary) -> Bool {
+            guard hasLayoutProfile && other.hasLayoutProfile else { return false }
+            return layoutNav == other.layoutNav &&
+                layoutContent == other.layoutContent &&
+                layoutSurface == other.layoutSurface
+        }
+
+        func layoutProfileDiffers(from other: CandidateDiversitySummary) -> Bool {
+            guard hasLayoutProfile && other.hasLayoutProfile else { return false }
+            return layoutNav != other.layoutNav ||
+                layoutSurface != other.layoutSurface ||
+                layoutContent != other.layoutContent ||
+                layoutFocus != other.layoutFocus
+        }
+
+        func spatialDialL1(from other: CandidateDiversitySummary) -> Double {
+            abs(density - other.density) +
+                abs(borderClarity - other.borderClarity) +
+                abs(roundness - other.roundness)
+        }
+
+        func typographyDiffers(from other: CandidateDiversitySummary) -> Bool {
+            if displayFontPrimary != other.displayFontPrimary { return true }
+            if bodyFontPrimary != other.bodyFontPrimary { return true }
+            if appleFontDesign != other.appleFontDesign { return true }
+            if abs(scaleRatio - other.scaleRatio) >= 0.08 { return true }
+            if abs(baseSizePx - other.baseSizePx) >= 2.0 { return true }
+            return false
+        }
+    }
+
+    static func normalizePrimaryFontFamily(_ raw: String) -> String {
+        let first = raw.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+        let stripped = first.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"")))
+        return stripped.lowercased()
+    }
+
+    private static func extractDiversitySummary(_ val: Any?, index: Int) -> CandidateDiversitySummary? {
+        guard let rec = RawJSON.record(val),
+              let id = RawJSON.string(rec["id"]), !jsTrim(id).isEmpty,
+              let dials = RawJSON.record(rec["defaultDials"]),
+              let density = RawJSON.number(dials["density"]),
+              let borderClarity = RawJSON.number(dials["borderClarity"]),
+              let roundness = RawJSON.number(dials["roundness"]),
+              let typo = RawJSON.record(rec["typography"]),
+              let displayFont = RawJSON.string(typo["displayFont"]),
+              let bodyFont = RawJSON.string(typo["bodyFont"]),
+              let appleDesign = RawJSON.string(typo["appleFontDesign"]),
+              let baseSizePx = RawJSON.number(typo["baseSizePx"]),
+              let scaleRatio = RawJSON.number(typo["scaleRatio"])
+        else {
+            return nil
+        }
+        let lp = RawJSON.record(rec["layoutProfile"])
+        let d3 = RawJSON.record(rec["default3D"])
+        return CandidateDiversitySummary(
+            index: index,
+            id: id,
+            density: density,
+            borderClarity: borderClarity,
+            roundness: roundness,
+            displayFontPrimary: normalizePrimaryFontFamily(displayFont),
+            bodyFontPrimary: normalizePrimaryFontFamily(bodyFont),
+            appleFontDesign: appleDesign,
+            baseSizePx: baseSizePx,
+            scaleRatio: scaleRatio,
+            layoutNav: lp.flatMap { RawJSON.string($0["navigation"]) },
+            layoutSurface: lp.flatMap { RawJSON.string($0["surfaceTreatment"]) },
+            layoutContent: lp.flatMap { RawJSON.string($0["contentLayout"]) },
+            layoutFocus: lp.flatMap { RawJSON.string($0["viewportFocus"]) },
+            lightingMood: d3.flatMap { RawJSON.string($0["lightingMood"]) },
+            materialFeel: d3.flatMap { RawJSON.string($0["materialFeel"]) },
+            cameraPerspective: d3.flatMap { RawJSON.string($0["cameraPerspective"]) }
+        )
+    }
+
+    static func candidateDiversityIssues(_ candidates: [Any], has3d: Bool) -> [String] {
+        let summaries = candidates.enumerated().compactMap { extractDiversitySummary($1, index: $0) }
+        guard summaries.count >= 2 else { return [] }
+        var issues: [String] = []
+        for i in 0..<summaries.count {
+            for j in (i + 1)..<summaries.count {
+                let a = summaries[i]
+                let b = summaries[j]
+                if a.sharesLayoutArchetype(with: b) {
+                    issues.append(
+                        "candidates[\(a.index)] (\"\(a.id)\") and candidates[\(b.index)] (\"\(b.id)\") share the same layoutProfile archetype (\(a.layoutNav ?? ""), \(a.layoutContent ?? ""), \(a.layoutSurface ?? "")); vary layout structure rather than only colors"
+                    )
+                } else {
+                    let spatialL1 = a.spatialDialL1(from: b)
+                    if !a.layoutProfileDiffers(from: b) && spatialL1 < 30 && !a.typographyDiffers(from: b) {
+                        issues.append(
+                            "candidates[\(a.index)] (\"\(a.id)\") and candidates[\(b.index)] (\"\(b.id)\") appear to be a palette-only swap (spatialDialL1=\(cleanNumber(spatialL1)) < 30 with identical typography and no layoutProfile divergence); vary layoutProfile, density/borderClarity/roundness, or typography"
+                        )
+                    }
+                }
+                if has3d,
+                   let lmA = a.lightingMood, let lmB = b.lightingMood,
+                   let mfA = a.materialFeel, let mfB = b.materialFeel,
+                   let cpA = a.cameraPerspective, let cpB = b.cameraPerspective,
+                   lmA == lmB && mfA == mfB && cpA == cpB {
+                    issues.append(
+                        "candidates[\(a.index)] (\"\(a.id)\") and candidates[\(b.index)] (\"\(b.id)\") share identical 3D structural axes (\(lmA), \(mfA), \(cpA)); vary at least one of lightingMood, materialFeel, or cameraPerspective"
+                    )
+                }
+            }
+        }
+        return issues
+    }
+
+    /// Extracts structural HTML skeleton tokens (stripping `<style>`, `<script>`, comments, hex colors, and text nodes)
+    /// for advisory similarity checks across distinct-candidate HTML drafts.
+    static func extractHTMLStructureTokens(_ html: String) -> Set<String> {
+        var cleaned = html
+        for pattern in [
+            "(?is)<style[^>]*>.*?</style>",
+            "(?is)<script[^>]*>.*?</script>",
+            "(?is)<!--.*?-->",
+        ] {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+                cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: " ")
+            }
+        }
+        guard let tagRegex = try? NSRegularExpression(pattern: "<([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>") else {
+            return []
+        }
+        let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+        let matches = tagRegex.matches(in: cleaned, range: range)
+        let layoutKeywords: Set<String> = [
+            "grid", "flex", "sidebar", "rail", "split", "tabs", "tabbar", "bento",
+            "table", "inspector", "drawer", "toolbar", "canvas", "stage", "column",
+            "header", "nav", "aside", "main", "section", "footer", "article", "form",
+        ]
+        var tokens: [String] = []
+        for match in matches {
+            guard let tagRange = Range(match.range(at: 1), in: cleaned) else { continue }
+            let tag = cleaned[tagRange].lowercased()
+            if ["meta", "link", "title", "head", "html", "br", "hr"].contains(tag) { continue }
+            var layoutHints: [String] = []
+            if let attrRange = Range(match.range(at: 2), in: cleaned) {
+                let attrs = cleaned[attrRange].lowercased()
+                let words = attrs.components(separatedBy: CharacterSet.alphanumerics.inverted)
+                for word in words where layoutKeywords.contains(word) && !layoutHints.contains(word) {
+                    layoutHints.append(word)
+                }
+            }
+            if layoutHints.isEmpty {
+                tokens.append(tag)
+            } else {
+                tokens.append("\(tag):\(layoutHints.sorted().joined(separator: "."))")
+            }
+        }
+        var shingles = Set<String>()
+        if tokens.count < 3 {
+            return Set(tokens)
+        }
+        for i in 0...(tokens.count - 3) {
+            shingles.insert("\(tokens[i])>\(tokens[i + 1])>\(tokens[i + 2])")
+        }
+        return shingles
+    }
+
+    static func jaccardSimilarity(_ a: Set<String>, _ b: Set<String>) -> Double {
+        let union = a.union(b)
+        guard !union.isEmpty else { return 0 }
+        return Double(a.intersection(b).count) / Double(union.count)
+    }
+
+    /// Non-blocking structural diversity advisories (Round 2+ low divergence, HTML draft DOM clone check).
+    public static func sessionAdvisories(_ raw: Any?, projectDir: String? = nil) -> [String] {
+        guard let rec = RawJSON.record(raw) else { return [] }
+        var advisories: [String] = []
+        let parsedRound = RawJSON.number(rec["round"]).flatMap { Int(exactly: $0) }
+        var dummyErrors: [String] = []
+        let has3d = validateProjectInfo(rec["project"], "project", &dummyErrors)
+
+        if let round = parsedRound, round >= 2,
+           let candidates = RawJSON.array(rec["candidates"]), (2...3).contains(candidates.count) {
+            for issue in candidateDiversityIssues(candidates, has3d: has3d) {
+                advisories.append("Round \(round) advisory: \(issue)")
+            }
+        }
+
+        if let projectDir, let drafts = RawJSON.array(rec["drafts"]), drafts.count >= 2 {
+            var htmlTokensByCandidate: [(candidateId: String, draftId: String, tokens: Set<String>)] = []
+            let absProject = DWPath.resolve(projectDir)
+            let realProjectRoot = DWPath.realpath(absProject) ?? absProject
+            let rootPrefix = realProjectRoot.hasSuffix("/") ? realProjectRoot : realProjectRoot + "/"
+            for item in drafts {
+                guard let drec = RawJSON.record(item),
+                      let cid = RawJSON.string(drec["candidateId"]).map(jsTrim), !cid.isEmpty,
+                      let did = RawJSON.string(drec["id"]),
+                      let relPath = RawJSON.string(drec["path"]), !jsTrim(relPath).isEmpty
+                else { continue }
+                var pathErrors: [String] = []
+                validateRelativeSafePath(relPath, "draft.path", &pathErrors)
+                if let rawEntry = drec["entryPoint"], !(rawEntry is NSNull) {
+                    validateRelativeSafePath(rawEntry, "draft.entryPoint", &pathErrors)
+                }
+                guard pathErrors.isEmpty else { continue }
+                var candidatePath = DWPath.join(absProject, relPath)
+                if let entry = RawJSON.string(drec["entryPoint"]), !jsTrim(entry).isEmpty {
+                    candidatePath = DWPath.join(candidatePath, entry)
+                } else if DWPath.isDirectory(candidatePath) {
+                    candidatePath = DWPath.join(candidatePath, "index.html")
+                }
+                guard candidatePath.lowercased().hasSuffix(".html") || candidatePath.lowercased().hasSuffix(".htm"),
+                      let realCandidate = DWPath.realpath(candidatePath),
+                      realCandidate == realProjectRoot || realCandidate.hasPrefix(rootPrefix),
+                      let html = try? DWFile.readText(realCandidate)
+                else { continue }
+                let tokens = extractHTMLStructureTokens(html)
+                if tokens.count >= 6 {
+                    htmlTokensByCandidate.append((cid, did, tokens))
+                }
+            }
+            for i in 0..<htmlTokensByCandidate.count {
+                for j in (i + 1)..<htmlTokensByCandidate.count {
+                    let a = htmlTokensByCandidate[i]
+                    let b = htmlTokensByCandidate[j]
+                    guard a.candidateId != b.candidateId else { continue }
+                    let sim = jaccardSimilarity(a.tokens, b.tokens)
+                    if sim >= 0.92 {
+                        let pct = Int((sim * 100).rounded())
+                        advisories.append(
+                            "Draft HTML structure advisory: \"\(a.draftId)\" (\(a.candidateId)) and \"\(b.draftId)\" (\(b.candidateId)) have \(pct)% DOM skeleton overlap; verify with the grayscale wireframe silhouette test and diverge layout topology"
+                        )
+                    }
+                }
+            }
+        }
+        return advisories
     }
 
     // MARK: Public raw validators
@@ -360,8 +677,8 @@ public enum SchemaValidator {
         let has3d = validateProjectInfo(rec["project"], "project", &errors)
         validateRealContent(rec["realContent"], "realContent", &errors)
 
+        var seenIds = Set<String>()
         if let candidates = RawJSON.array(rec["candidates"]), (2...3).contains(candidates.count) {
-            var seenIds = Set<String>()
             for (idx, c) in candidates.enumerated() {
                 validateCandidate(c, "candidates[\(idx)]", has3d: has3d, &errors)
                 if let cr = RawJSON.record(c), let cid = RawJSON.string(cr["id"]) {
@@ -371,12 +688,15 @@ public enum SchemaValidator {
                     seenIds.insert(cid)
                 }
             }
+            if RawJSON.number(rec["round"]).flatMap({ Int(exactly: $0) }) == 1 {
+                errors.append(contentsOf: candidateDiversityIssues(candidates, has3d: has3d))
+            }
         } else {
             errors.append("candidates must contain 2 or 3 contrasting directions")
         }
 
         if RawJSON.isDefined(rec, "drafts") {
-            validateSessionDrafts(rec["drafts"], &errors)
+            validateSessionDrafts(rec["drafts"], validCandidateIds: seenIds, &errors)
         }
         return errors
     }

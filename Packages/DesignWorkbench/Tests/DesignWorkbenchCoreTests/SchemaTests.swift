@@ -138,7 +138,155 @@ struct SchemaTests {
         #expect(starter.project.slug == "my-cool-app")
         #expect(starter.project.name == "My Cool App!!")
         #expect(starter.candidates.count == 2)
+        #expect(starter.candidates[0].layoutProfile != nil)
+        #expect(starter.candidates[1].layoutProfile != nil)
+        #expect(starter.candidates[0].layoutProfile?.sharesArchetype(with: starter.candidates[1].layoutProfile!) == false)
         #expect(SchemaValidator.validate(starter).isOK)
         #expect(ExampleSessionFixture.toSlug("한글만") == "my-product")
+    }
+
+    @Test("round 1 rejects palette-only swaps, duplicate layoutProfile archetypes, and identical 3D axes; round 2 relaxes to advisory")
+    func structuralDiversityGates() throws {
+        // 1) Palette-only swap (even with maximal warmth & motion divergence) MUST fail in round 1
+        var raw = try Fixtures.exampleRaw()
+        var project = try #require(raw["project"] as? [String: Any])
+        project["platforms"] = ["web", "apple"]
+        raw["project"] = project
+        let cands = try #require(raw["candidates"] as? [[String: Any]])
+        var first = cands[0]
+        first.removeValue(forKey: "default3D")
+        first["defaultDials"] = ["density": 50, "warmth": 10, "borderClarity": 50, "roundness": 50, "motion": 10]
+        var second = first
+        second["id"] = "palette-clone"
+        second["name"] = "Palette Clone"
+        // Change only palette accent, warmth, and motion — spatialDialL1 = 0, identical typography
+        var pal = try #require(second["palette"] as? [String: Any])
+        var light = try #require(pal["light"] as? [String: Any])
+        light["accent"] = "#0B7A75"
+        pal["light"] = light
+        second["palette"] = pal
+        second["defaultDials"] = ["density": 50, "warmth": 95, "borderClarity": 50, "roundness": 50, "motion": 95]
+        raw["candidates"] = [first, second]
+
+        let r1Errors = SchemaValidator.sessionErrors(raw)
+        #expect(r1Errors.contains { $0.contains("palette-only swap") })
+
+        // 2) Round 2 allows palette refinement with 0 hard errors while emitting an advisory
+        raw["round"] = 2
+        #expect(SchemaValidator.sessionErrors(raw).isEmpty)
+        let r2Advisories = SchemaValidator.sessionAdvisories(raw)
+        #expect(r2Advisories.contains { $0.contains("Round 2 advisory") })
+
+        // 3) Duplicate layoutProfile archetype MUST fail in round 1 even if dials/typography differ
+        raw["round"] = 1
+        let sameProfile: [String: Any] = [
+            "navigation": "sidebar-rail",
+            "surfaceTreatment": "hairline-grid",
+            "contentLayout": "dense-table",
+            "viewportFocus": "immediate-workspace",
+        ]
+        var c0 = cands[0]
+        var c1 = cands[1]
+        c0.removeValue(forKey: "default3D")
+        c1.removeValue(forKey: "default3D")
+        c0["layoutProfile"] = sameProfile
+        c1["layoutProfile"] = sameProfile
+        raw["candidates"] = [c0, c1]
+        #expect(SchemaValidator.sessionErrors(raw).contains { $0.contains("share the same layoutProfile archetype") })
+
+        // 4) Divergent layoutProfile passes cleanly
+        c1["layoutProfile"] = [
+            "navigation": "top-tabs",
+            "surfaceTreatment": "tonal-flat",
+            "contentLayout": "single-column",
+            "viewportFocus": "editorial-index",
+        ]
+        raw["candidates"] = [c0, c1]
+        #expect(SchemaValidator.sessionErrors(raw).isEmpty)
+
+        // 5) 3D candidates sharing identical lightingMood + materialFeel + cameraPerspective MUST fail in round 1
+        var raw3d = try Fixtures.exampleRaw()
+        var cands3d = try #require(raw3d["candidates"] as? [[String: Any]])
+        cands3d[1]["default3D"] = cands3d[0]["default3D"]
+        raw3d["candidates"] = [cands3d[0], cands3d[1]]
+        #expect(SchemaValidator.sessionErrors(raw3d).contains { $0.contains("3D structural axes") })
+
+        // 6) Overflowing JSON round (e.g. 1e30) MUST return a validation error instead of trapping on Int(Double)
+        var hugeRound = try Fixtures.exampleRaw()
+        hugeRound["round"] = 1e30
+        #expect(SchemaValidator.sessionErrors(hugeRound).contains { $0.contains("round must be a positive integer") })
+        #expect(SchemaValidator.sessionAdvisories(hugeRound).isEmpty)
+    }
+
+    @Test("drafts validation checks candidateId membership, blocks shared files across candidates, and emits HTML DOM clone advisory")
+    func draftStructuralGuardsAndAdvisories() throws {
+        let dir = try TempDir("dw-draft-adv-")
+        try DWFile.mkdirp(dir.file("drafts"))
+        let htmlA = """
+        <!doctype html><html><body>
+          <header class="top-bar"><nav class="tabs"><a>One</a><a>Two</a></nav></header>
+          <main class="grid"><section class="card"><h1>Title A</h1><p>Body A</p></section><section class="card"><h2>Sub</h2></section></main>
+          <footer><span>Footer</span></footer>
+        </body></html>
+        """
+        let htmlClone = """
+        <!doctype html><html><head><style>:root{--accent:#ff0000;}</style></head><body>
+          <header class="top-bar"><nav class="tabs"><a>Alpha</a><a>Beta</a></nav></header>
+          <main class="grid"><section class="card"><h1>Title B</h1><p>Body B</p></section><section class="card"><h2>Sub 2</h2></section></main>
+          <footer><span>Other</span></footer>
+        </body></html>
+        """
+        let htmlDistinct = """
+        <!doctype html><html><body>
+          <aside class="sidebar rail"><nav><ul><li>Nav</li></ul></nav></aside>
+          <main class="split"><article class="stage"><table><tr><td>Cell</td></tr></table></article></main>
+        </body></html>
+        """
+        try DWFile.writeText(dir.file("drafts/a.html"), htmlA)
+        try DWFile.writeText(dir.file("drafts/clone.html"), htmlClone)
+        try DWFile.writeText(dir.file("drafts/distinct.html"), htmlDistinct)
+
+        var raw = try Fixtures.exampleRaw()
+        // Unknown candidateId rejected
+        raw["drafts"] = [
+            ["id": "d1", "label": "Draft 1", "path": "drafts/a.html", "candidateId": "nonexistent-id"],
+        ]
+        #expect(SchemaValidator.sessionErrors(raw).contains { $0.contains("does not match any candidate id") })
+
+        // Distinct candidateIds sharing same file rejected
+        raw["drafts"] = [
+            ["id": "d1", "label": "Draft 1", "path": "drafts/a.html", "candidateId": "braun-acoustic-lab"],
+            ["id": "d2", "label": "Draft 2", "path": "./drafts/a.html", "candidateId": "cobalt-cad-console"],
+        ]
+        #expect(SchemaValidator.sessionErrors(raw).contains { $0.contains("shares the same draft file") })
+
+        // Distinct files with cloned HTML DOM pass hard validation but trigger advisory
+        raw["drafts"] = [
+            ["id": "d1", "label": "Draft 1", "path": "drafts/a.html", "candidateId": "braun-acoustic-lab"],
+            ["id": "d2", "label": "Draft 2", "path": "drafts/clone.html", "candidateId": "cobalt-cad-console"],
+        ]
+        #expect(SchemaValidator.sessionErrors(raw).isEmpty)
+        let cloneAdv = SchemaValidator.sessionAdvisories(raw, projectDir: dir.path)
+        #expect(cloneAdv.contains { $0.contains("DOM skeleton overlap") })
+
+        // Structurally distinct HTML emits no DOM clone advisory
+        raw["drafts"] = [
+            ["id": "d1", "label": "Draft 1", "path": "drafts/a.html", "candidateId": "braun-acoustic-lab"],
+            ["id": "d2", "label": "Draft 2", "path": "drafts/distinct.html", "candidateId": "cobalt-cad-console"],
+        ]
+        #expect(SchemaValidator.sessionAdvisories(raw, projectDir: dir.path).isEmpty)
+    }
+
+    @Test("compiled DESIGN.md and project SKILL.md include locked layoutProfile when present")
+    func compilerEmitsLayoutProfile() throws {
+        let starter = ExampleSessionFixture.buildStarterSession(projectDir: "/tmp/LayoutTest")
+        let decisions = Fixtures.decisions(starter)
+        let tokens = TokenResolver.resolveDtcgTokens(decisions)
+        let designMd = EmitDocs.designMd(decisions, tokens, nil)
+        let skillMd = EmitSkill.projectDesignSkillMd(decisions, tokens, nil)
+        #expect(designMd.contains("## Structural Layout Profile"))
+        #expect(designMd.contains("`sidebar-rail`"))
+        #expect(skillMd.contains("**Layout Architecture**"))
+        #expect(skillMd.contains("`dense-table`"))
     }
 }

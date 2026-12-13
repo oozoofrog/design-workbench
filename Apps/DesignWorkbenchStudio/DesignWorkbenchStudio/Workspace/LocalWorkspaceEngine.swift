@@ -734,7 +734,7 @@ actor LocalWorkspaceEngine {
                 dials3D: feedback?.dials3D ?? selectedCandidate.default3D,
                 rejectedPatterns: feedback?.rejectedPatterns ?? [],
                 notes: feedback?.notes ?? "",
-                activeDraftId: draftInfos.first?.id,
+                activeDraftId: draftInfos.first(where: { $0.candidateId == selectedCandidate.id })?.id ?? draftInfos.first?.id,
                 clientId: nil
             )
         }

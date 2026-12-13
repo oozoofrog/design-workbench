@@ -666,6 +666,43 @@ struct DesignWorkbenchStudioTests {
     }
     #endif
 
+    @Test @MainActor func candidateSwitchSyncsDraftEvenFromUnboundInitialDraftAndSwitchesCanvasPage() throws {
+        let store = StudioAppStore()
+        store.loadSamplePreview()
+
+        // Sample preview starter canvas must have one page per candidate with candidateId set
+        let pages = store.canvasEditor.document.pages
+        #expect(pages.count == 2)
+        #expect(pages[0].candidateId == "warm-folio")
+        #expect(pages[1].candidateId == "precision-grid")
+        #expect(store.canvasEditor.document.activePageId == pages[0].id)
+
+        // Start on an unbound draft (candidateId == nil) to verify the old guard bug is fixed
+        store.drafts = [
+            MountedDraftInfo(id: "shared-intro", label: "Intro", relativePath: "docs/intro.html", url: "/drafts/shared-intro", candidateId: nil),
+            MountedDraftInfo(id: "draft-precision", label: "Precision Draft", relativePath: "docs/precision.html", url: "/drafts/draft-precision", candidateId: "precision-grid"),
+        ]
+        store.activeDraftId = "shared-intro"
+
+        store.selectedCandidateId = "precision-grid"
+        #expect(store.activeDraftId == "draft-precision")
+        #expect(store.canvasEditor.document.activePageId == pages[1].id)
+
+        // Manual Canvas page switch remains allowed for cross-token inspection
+        store.canvasEditor.selectPage(pages[0].id)
+        #expect(store.canvasEditor.document.activePageId == pages[0].id)
+
+        // Grayscale wireframe toggle state
+        #expect(store.previewGrayscaleWireframe == false)
+        store.previewGrayscaleWireframe = true
+        #expect(store.previewGrayscaleWireframe == true)
+
+        // CanvasPage candidateId Codable round-trip
+        let encoded = try JSONEncoder().encode(store.canvasEditor.document)
+        let decoded = try JSONDecoder().decode(CanvasDocument.self, from: encoded)
+        #expect(decoded.pages.map(\.candidateId) == ["warm-folio", "precision-grid"])
+    }
+
     private static let sampleSessionResponseJSON = """
     {
       "session": {

@@ -154,6 +154,97 @@ struct Dial3DSettings: Codable, Sendable, Equatable, Hashable {
     var backdropDark: String
 }
 
+enum LayoutNavigationPattern: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case sidebarRail = "sidebar-rail"
+    case topTabs = "top-tabs"
+    case splitMasterDetail = "split-master-detail"
+    case floatingToolbar = "floating-toolbar"
+    case inlineSwitcher = "inline-switcher"
+
+    var systemImage: String {
+        switch self {
+        case .sidebarRail: "sidebar.left"
+        case .topTabs: "rectangle.topthird.inset.filled"
+        case .splitMasterDetail: "rectangle.split.2x1"
+        case .floatingToolbar: "macwindow.on.rectangle"
+        case .inlineSwitcher: "text.alignleft"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .sidebarRail: "사이드 레일"
+        case .topTabs: "상단 탭"
+        case .splitMasterDetail: "2단 분할"
+        case .floatingToolbar: "플로팅 바"
+        case .inlineSwitcher: "인라인 집중"
+        }
+    }
+}
+
+enum LayoutSurfaceTreatment: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case tonalFlat = "tonal-flat"
+    case hairlineGrid = "hairline-grid"
+    case insetGrouped = "inset-grouped"
+    case elevatedCards = "elevated-cards"
+
+    var shortLabel: String {
+        switch self {
+        case .tonalFlat: "무테 톤"
+        case .hairlineGrid: "헤어라인"
+        case .insetGrouped: "인셋 그룹"
+        case .elevatedCards: "부유 카드"
+        }
+    }
+}
+
+enum LayoutContentPattern: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case singleColumn = "single-column"
+    case masterDetail = "master-detail"
+    case bentoMetrics = "bento-metrics"
+    case denseTable = "dense-table"
+    case canvasStage = "canvas-stage"
+
+    var shortLabel: String {
+        switch self {
+        case .singleColumn: "단일 컬럼"
+        case .masterDetail: "마스터-상세"
+        case .bentoMetrics: "벤토 보드"
+        case .denseTable: "고밀도 표"
+        case .canvasStage: "스테이지 중심"
+        }
+    }
+}
+
+enum LayoutViewportFocus: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case immediateWorkspace = "immediate-workspace"
+    case metricsDashboard = "metrics-dashboard"
+    case editorialIndex = "editorial-index"
+    case canvasFirst = "canvas-first"
+
+    var shortLabel: String {
+        switch self {
+        case .immediateWorkspace: "즉시 작업"
+        case .metricsDashboard: "지표 우선"
+        case .editorialIndex: "탐색·읽기"
+        case .canvasFirst: "캔버스 우선"
+        }
+    }
+}
+
+struct LayoutProfile: Codable, Sendable, Equatable, Hashable {
+    var navigation: LayoutNavigationPattern
+    var surfaceTreatment: LayoutSurfaceTreatment
+    var contentLayout: LayoutContentPattern
+    var viewportFocus: LayoutViewportFocus
+
+    var systemImage: String { navigation.systemImage }
+
+    var badgeSummary: String {
+        "\(navigation.shortLabel) · \(contentLayout.shortLabel) · \(surfaceTreatment.shortLabel)"
+    }
+}
+
 struct CandidateDirection: Codable, Sendable, Equatable, Hashable, Identifiable {
     var id: String
     var name: String
@@ -164,8 +255,41 @@ struct CandidateDirection: Codable, Sendable, Equatable, Hashable, Identifiable 
     var typography: TypographySpec
     var defaultDials: DialSettings
     var default3D: Dial3DSettings?
+    var layoutProfile: LayoutProfile?
     var appleNotes: String?
     var sceneNotes: String?
+
+    /// Returns explicit `layoutProfile` or a deterministic structural inference from dials/typography for legacy sessions.
+    var effectiveLayoutProfile: LayoutProfile {
+        if let layoutProfile { return layoutProfile }
+        let nav: LayoutNavigationPattern
+        let content: LayoutContentPattern
+        let surface: LayoutSurfaceTreatment
+        let focus: LayoutViewportFocus
+
+        if defaultDials.density >= 60 {
+            nav = .sidebarRail
+            content = defaultDials.borderClarity >= 70 ? .denseTable : .masterDetail
+            surface = defaultDials.borderClarity >= 65 ? .hairlineGrid : .insetGrouped
+            focus = .immediateWorkspace
+        } else if defaultDials.density <= 42 {
+            nav = typography.appleFontDesign == .serif ? .inlineSwitcher : .topTabs
+            content = .singleColumn
+            surface = defaultDials.borderClarity <= 50 ? .tonalFlat : .elevatedCards
+            focus = .editorialIndex
+        } else {
+            nav = .splitMasterDetail
+            content = .bentoMetrics
+            surface = defaultDials.roundness >= 55 ? .elevatedCards : .insetGrouped
+            focus = .metricsDashboard
+        }
+        return LayoutProfile(
+            navigation: nav,
+            surfaceTreatment: surface,
+            contentLayout: content,
+            viewportFocus: focus
+        )
+    }
 }
 
 struct ServiceMetric: Codable, Sendable, Equatable, Hashable {

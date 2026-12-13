@@ -253,6 +253,61 @@ public struct Dial3DSettings: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public enum LayoutNavigationPattern: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case sidebarRail = "sidebar-rail"
+    case topTabs = "top-tabs"
+    case splitMasterDetail = "split-master-detail"
+    case floatingToolbar = "floating-toolbar"
+    case inlineSwitcher = "inline-switcher"
+}
+
+public enum LayoutSurfaceTreatment: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case tonalFlat = "tonal-flat"
+    case hairlineGrid = "hairline-grid"
+    case insetGrouped = "inset-grouped"
+    case elevatedCards = "elevated-cards"
+}
+
+public enum LayoutContentPattern: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case singleColumn = "single-column"
+    case masterDetail = "master-detail"
+    case bentoMetrics = "bento-metrics"
+    case denseTable = "dense-table"
+    case canvasStage = "canvas-stage"
+}
+
+public enum LayoutViewportFocus: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case immediateWorkspace = "immediate-workspace"
+    case metricsDashboard = "metrics-dashboard"
+    case editorialIndex = "editorial-index"
+    case canvasFirst = "canvas-first"
+}
+
+public struct LayoutProfile: Codable, Sendable, Equatable, Hashable {
+    public var navigation: LayoutNavigationPattern
+    public var surfaceTreatment: LayoutSurfaceTreatment
+    public var contentLayout: LayoutContentPattern
+    public var viewportFocus: LayoutViewportFocus
+
+    public init(
+        navigation: LayoutNavigationPattern,
+        surfaceTreatment: LayoutSurfaceTreatment,
+        contentLayout: LayoutContentPattern,
+        viewportFocus: LayoutViewportFocus
+    ) {
+        self.navigation = navigation
+        self.surfaceTreatment = surfaceTreatment
+        self.contentLayout = contentLayout
+        self.viewportFocus = viewportFocus
+    }
+
+    public func sharesArchetype(with other: LayoutProfile) -> Bool {
+        navigation == other.navigation &&
+            contentLayout == other.contentLayout &&
+            surfaceTreatment == other.surfaceTreatment
+    }
+}
+
 public struct CandidateDirection: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var name: String
@@ -263,13 +318,15 @@ public struct CandidateDirection: Codable, Sendable, Equatable, Hashable, Identi
     public var typography: TypographySpec
     public var defaultDials: DialSettings
     public var default3D: Dial3DSettings?
+    public var layoutProfile: LayoutProfile?
     public var appleNotes: String?
     public var sceneNotes: String?
 
     public init(
         id: String, name: String, tagline: String, rationale: String, referenceMetaphor: String,
         palette: CandidatePalette, typography: TypographySpec, defaultDials: DialSettings,
-        default3D: Dial3DSettings? = nil, appleNotes: String? = nil, sceneNotes: String? = nil
+        default3D: Dial3DSettings? = nil, layoutProfile: LayoutProfile? = nil,
+        appleNotes: String? = nil, sceneNotes: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -280,6 +337,7 @@ public struct CandidateDirection: Codable, Sendable, Equatable, Hashable, Identi
         self.typography = typography
         self.defaultDials = defaultDials
         self.default3D = default3D
+        self.layoutProfile = layoutProfile
         self.appleNotes = appleNotes
         self.sceneNotes = sceneNotes
     }

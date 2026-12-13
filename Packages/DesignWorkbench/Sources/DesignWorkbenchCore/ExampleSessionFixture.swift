@@ -322,7 +322,13 @@ public enum ExampleSessionFixture {
                 bodyFont: "'Pretendard Variable', -apple-system, BlinkMacSystemFont, sans-serif",
                 monoFont: "'JetBrains Mono', ui-monospace, 'SF Mono', monospace",
                 appleFontDesign: .default, baseSizePx: 14, scaleRatio: 1.2),
-            defaultDials: DialSettings(density: 64, warmth: 25, borderClarity: 80, roundness: 20, motion: 20))
+            defaultDials: DialSettings(density: 64, warmth: 25, borderClarity: 80, roundness: 20, motion: 20),
+            layoutProfile: LayoutProfile(
+                navigation: .sidebarRail,
+                surfaceTreatment: .hairlineGrid,
+                contentLayout: .denseTable,
+                viewportFocus: .immediateWorkspace
+            ))
 
         let calm = CandidateDirection(
             id: "calm-editorial-stone",
@@ -344,7 +350,13 @@ public enum ExampleSessionFixture {
                 bodyFont: "'Pretendard Variable', -apple-system, BlinkMacSystemFont, sans-serif",
                 monoFont: "'SF Mono', ui-monospace, Menlo, monospace",
                 appleFontDesign: .serif, baseSizePx: 15, scaleRatio: 1.24),
-            defaultDials: DialSettings(density: 36, warmth: 62, borderClarity: 48, roundness: 46, motion: 45))
+            defaultDials: DialSettings(density: 36, warmth: 62, borderClarity: 48, roundness: 46, motion: 45),
+            layoutProfile: LayoutProfile(
+                navigation: .topTabs,
+                surfaceTreatment: .tonalFlat,
+                contentLayout: .singleColumn,
+                viewportFocus: .editorialIndex
+            ))
 
         return SessionSpec(
             version: 1,

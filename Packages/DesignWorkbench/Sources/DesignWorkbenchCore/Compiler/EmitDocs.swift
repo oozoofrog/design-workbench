@@ -154,6 +154,19 @@ public enum EmitDocs {
         let notesSection = trimmedNotes.isEmpty ? "" : "\n## Owner Co-Design Notes\n\(trimmedNotes)\n"
         let c = decisions.selectedCandidate
         let d = decisions.dials
+        let layoutSection: String
+        if let lp = c.layoutProfile {
+            layoutSection = """
+
+                ## Structural Layout Profile
+                - **Navigation**: `\(lp.navigation.rawValue)`
+                - **Surface Treatment**: `\(lp.surfaceTreatment.rawValue)`
+                - **Content Layout**: `\(lp.contentLayout.rawValue)`
+                - **Viewport Focus**: `\(lp.viewportFocus.rawValue)`
+                """
+        } else {
+            layoutSection = ""
+        }
 
         return """
             # \(decisions.project.name) — Design Environment
@@ -162,7 +175,7 @@ public enum EmitDocs {
             - **Tagline**: \(c.tagline)
             - **Reference Metaphor**: \(c.referenceMetaphor)
             - **Rationale**: \(c.rationale)
-
+            \(layoutSection)
             ## Plain-Language Dial Summary
             - **Density**: \(cleanNumber(d.density))/100
             - **Warmth**: \(cleanNumber(d.warmth))/100

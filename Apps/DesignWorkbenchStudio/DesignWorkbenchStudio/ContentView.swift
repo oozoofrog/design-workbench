@@ -95,6 +95,7 @@ struct ContentView: View {
                             Divider()
                         }
                         FigmaCanvasView(editor: store.canvasEditor, theme: activeTheme)
+                            .saturation(store.previewGrayscaleWireframe ? 0 : 1)
                     }
                 case .specimen:
                     if let theme = activeTheme {
@@ -110,7 +111,8 @@ struct ContentView: View {
                                 draftURL: draftURL,
                                 token: store.activeTarget?.token,
                                 reloadNonce: store.draftReloadNonce,
-                                schemeLoader: store.activeDraftSchemeLoader
+                                schemeLoader: store.activeDraftSchemeLoader,
+                                grayscaleWireframe: store.previewGrayscaleWireframe
                             )
                             Divider()
                             DecisionActionBarView(store: store, layout: .compactBar)
@@ -184,13 +186,16 @@ struct ContentView: View {
                                 store.selectedCandidateId = cand.id
                             } label: {
                                 HStack(spacing: 5) {
+                                    Image(systemName: cand.effectiveLayoutProfile.systemImage)
+                                        .font(.caption2)
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
                                     Circle()
                                         .fill(Color(hex: cand.palette.light.canvas))
-                                        .frame(width: 9, height: 9)
+                                        .frame(width: 8, height: 8)
                                         .overlay(Circle().strokeBorder(.secondary.opacity(0.45), lineWidth: 0.5))
                                     Circle()
                                         .fill(Color(hex: cand.palette.light.accent))
-                                        .frame(width: 9, height: 9)
+                                        .frame(width: 8, height: 8)
                                     Text(cand.name)
                                     if selected {
                                         Image(systemName: "checkmark")
@@ -576,6 +581,21 @@ struct ContentView: View {
                     }
                 }
 
+                if store.centerStageMode != .scene3D {
+                    Button {
+                        store.previewGrayscaleWireframe.toggle()
+                    } label: {
+                        Label(
+                            "흑백 실루엣",
+                            systemImage: store.previewGrayscaleWireframe
+                                ? "circle.lefthalf.filled.inverse"
+                                : "circle.lefthalf.filled"
+                        )
+                    }
+                    .tint(store.previewGrayscaleWireframe ? .orange : nil)
+                    .help("흑백 와이어프레임 실루엣 테스트: 색상·서체를 제거해 구조 차이만 비교")
+                }
+
                 if store.centerStageMode == .draft {
                     Button {
                         store.reloadActiveDraft()
@@ -591,6 +611,7 @@ struct ContentView: View {
                         }
                     }
                     Toggle("High Contrast", isOn: $store.previewHighContrast)
+                    Toggle("흑백 와이어프레임 실루엣", isOn: $store.previewGrayscaleWireframe)
                     Divider()
                     Button("기기 페어링...") {
                         store.showPairingSheet = true

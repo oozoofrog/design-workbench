@@ -647,23 +647,26 @@ public struct CanvasNodeModel: Codable, Sendable, Equatable, Identifiable {
 public struct CanvasPageModel: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var name: String
+    public var candidateId: String?
     public var backgroundColor: CanvasRGBA
     public var rootNodeIds: [UUID]
     public var nodes: [UUID: CanvasNodeModel]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, backgroundColor, rootNodeIds, nodes
+        case id, name, candidateId, backgroundColor, rootNodeIds, nodes
     }
 
     public init(
         id: UUID = UUID(),
         name: String,
+        candidateId: String? = nil,
         backgroundColor: CanvasRGBA = CanvasRGBA(r: 0.945, g: 0.953, b: 0.965, a: 1.0),
         rootNodeIds: [UUID] = [],
         nodes: [UUID: CanvasNodeModel] = [:]
     ) {
         self.id = id
         self.name = name
+        self.candidateId = candidateId
         self.backgroundColor = backgroundColor
         self.rootNodeIds = rootNodeIds
         self.nodes = nodes
@@ -673,6 +676,7 @@ public struct CanvasPageModel: Codable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        candidateId = try c.decodeIfPresent(String.self, forKey: .candidateId)
         backgroundColor = try c.decodeIfPresent(CanvasRGBA.self, forKey: .backgroundColor)
             ?? CanvasRGBA(r: 0.945, g: 0.953, b: 0.965, a: 1.0)
         rootNodeIds = try c.decodeIfPresent([UUID].self, forKey: .rootNodeIds) ?? []
@@ -692,6 +696,7 @@ public struct CanvasPageModel: Codable, Sendable, Equatable, Identifiable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(candidateId, forKey: .candidateId)
         try c.encode(backgroundColor, forKey: .backgroundColor)
         try c.encode(rootNodeIds, forKey: .rootNodeIds)
         var rawMap: [String: CanvasNodeModel] = [:]
@@ -753,6 +758,9 @@ public enum CanvasValidator {
 
         for (pIdx, page) in doc.pages.enumerated() {
             let prefix = "pages[\(pIdx)]"
+            if let cid = page.candidateId, jsTrim(cid).isEmpty {
+                errors.append("\(prefix).candidateId must be a non-empty string when present")
+            }
             for rid in page.rootNodeIds where page.nodes[rid] == nil {
                 errors.append("\(prefix).rootNodeIds references missing node \(rid.uuidString)")
             }
@@ -803,8 +811,53 @@ public enum CanvasValidator {
 
 public enum CanvasStarterBuilder {
     public static func fromSession(_ session: SessionSpec? = nil) -> CanvasDocumentModel {
-        let cand = session?.candidates.first
-        let scheme = cand?.palette.light
+        let projectName = session?.project.name ?? "Untitled Canvas"
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        fmt.timeZone = TimeZone(identifier: "UTC")
+
+        let pages: [CanvasPageModel]
+        if let session, !session.candidates.isEmpty {
+            pages = session.candidates.enumerated().map { idx, cand in
+                buildCandidatePage(
+                    session: session,
+                    candidate: cand,
+                    index: idx,
+                    pageName: cand.name,
+                    candidateId: cand.id
+                )
+            }
+        } else {
+            pages = [
+                buildCandidatePage(
+                    session: session,
+                    candidate: nil,
+                    index: 0,
+                    pageName: "Page 1",
+                    candidateId: nil
+                )
+            ]
+        }
+
+        return CanvasDocumentModel(
+            schemaVersion: 1,
+            id: UUID(),
+            name: "\(projectName) Canvas",
+            revision: 1,
+            pages: pages,
+            activePageId: pages[0].id,
+            updatedAt: fmt.string(from: Date())
+        )
+    }
+
+    private static func buildCandidatePage(
+        session: SessionSpec?,
+        candidate: CandidateDirection?,
+        index: Int,
+        pageName: String,
+        candidateId: String?
+    ) -> CanvasPageModel {
+        let scheme = candidate?.palette.light
         let canvasColor = scheme.flatMap { CanvasRGBA(hex: $0.canvas) } ?? CanvasRGBA(hex: "#F6F7FA")!
         let surfaceColor = scheme.flatMap { CanvasRGBA(hex: $0.surface) } ?? .white
         let surfaceElevated = scheme.flatMap { CanvasRGBA(hex: $0.surfaceElevated) } ?? .white
@@ -821,7 +874,14 @@ public enum CanvasStarterBuilder {
         let rowTitle = session?.realContent.workspaceItems.first?.title ?? "Interactive Design System"
         let rowSub = session?.realContent.workspaceItems.first?.subtitle ?? "Token-bound frames, Auto Layout & cubic Bezier vectors"
 
-        var page = CanvasPageModel(name: "Page 1")
+        let useSidebarArchetype: Bool = {
+            if let nav = candidate?.layoutProfile?.navigation {
+                return nav == .sidebarRail || nav == .splitMasterDetail
+            }
+            return index % 2 == 1
+        }()
+
+        var page = CanvasPageModel(name: pageName, candidateId: candidateId)
 
         let btnMasterId = UUID()
         let btnTextId = UUID()
@@ -850,7 +910,7 @@ public enum CanvasStarterBuilder {
             kind: .componentMaster,
             parentId: nil,
             childIds: [btnTextId],
-            frame: CanvasRect(x: 560, y: 80, width: 132, height: 40),
+            frame: CanvasRect(x: useSidebarArchetype ? 860 : 560, y: 80, width: 132, height: 40),
             autoLayout: CanvasAutoLayoutConfig(
                 axis: .horizontal,
                 gap: 8,
@@ -868,6 +928,192 @@ public enum CanvasStarterBuilder {
         page.nodes[btnMasterId] = btnMaster
         page.nodes[btnTextId] = btnText
         page.rootNodeIds.append(btnMasterId)
+
+        if useSidebarArchetype {
+            // Desktop 2-pane workbench artboard (left sidebar rail + right detail canvas)
+            let screenId = UUID()
+            let railId = UUID()
+            let railTitleId = UUID()
+            let railNavId = UUID()
+            let mainPaneId = UUID()
+            let cardId = UUID()
+            let cardTitleId = UUID()
+            let cardSubId = UUID()
+            let btnInstId = UUID()
+
+            let railTitle = CanvasNodeModel(
+                id: railTitleId,
+                name: "Sidebar Title",
+                kind: .text(CanvasTextNodeData(
+                    content: appTitle,
+                    fontFamily: "SF Pro Display",
+                    fontWeight: .bold,
+                    fontSize: 17,
+                    lineHeightMultiple: 1.2,
+                    letterSpacing: -0.2,
+                    horizontalAlign: .leading,
+                    verticalAlign: .top,
+                    textStyleTokenRef: .headline
+                )),
+                parentId: railId,
+                frame: CanvasRect(x: 16, y: 16, width: 164, height: 22),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .hug),
+                fills: [.solid(textPrimary, token: .textPrimary)]
+            )
+            let navSummary = session?.realContent.navItems.joined(separator: "\n") ?? "Board\nHistory\nSettings"
+            let railNav = CanvasNodeModel(
+                id: railNavId,
+                name: "Sidebar Nav",
+                kind: .text(CanvasTextNodeData(
+                    content: navSummary,
+                    fontFamily: "SF Pro Text",
+                    fontWeight: .medium,
+                    fontSize: 13,
+                    lineHeightMultiple: 1.7,
+                    letterSpacing: 0,
+                    horizontalAlign: .leading,
+                    verticalAlign: .top,
+                    textStyleTokenRef: .callout
+                )),
+                parentId: railId,
+                frame: CanvasRect(x: 16, y: 52, width: 164, height: 120),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .hug),
+                fills: [.solid(textSecondary, token: .textSecondary)]
+            )
+            let railFrame = CanvasNodeModel(
+                id: railId,
+                name: "Sidebar Rail",
+                kind: .frame(preset: nil),
+                parentId: screenId,
+                childIds: [railTitleId, railNavId],
+                frame: CanvasRect(x: 0, y: 0, width: 196, height: 520),
+                autoLayout: CanvasAutoLayoutConfig(
+                    axis: .vertical,
+                    gap: 14,
+                    padding: .all(16),
+                    primaryAlign: .start,
+                    crossAlign: .stretch,
+                    wrap: false,
+                    spacingTokenRef: .md
+                ),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fixed, vertical: .fill),
+                fills: [.solid(surfaceColor, token: .surface)],
+                strokes: [CanvasStrokeLayer(paint: .solid(borderColor, token: .border), width: 1, align: .inside)]
+            )
+            let cardTitle = CanvasNodeModel(
+                id: cardTitleId,
+                name: "Detail Heading",
+                kind: .text(CanvasTextNodeData(
+                    content: rowTitle,
+                    fontFamily: "SF Pro Display",
+                    fontWeight: .semibold,
+                    fontSize: 18,
+                    lineHeightMultiple: 1.25,
+                    letterSpacing: 0,
+                    horizontalAlign: .leading,
+                    verticalAlign: .top,
+                    textStyleTokenRef: .title
+                )),
+                parentId: cardId,
+                frame: CanvasRect(x: 18, y: 18, width: 420, height: 26),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .hug),
+                fills: [.solid(textPrimary, token: .textPrimary)]
+            )
+            let cardSub = CanvasNodeModel(
+                id: cardSubId,
+                name: "Detail Body",
+                kind: .text(CanvasTextNodeData(
+                    content: rowSub,
+                    fontFamily: "SF Pro Text",
+                    fontWeight: .regular,
+                    fontSize: 14,
+                    lineHeightMultiple: 1.4,
+                    letterSpacing: 0,
+                    horizontalAlign: .leading,
+                    verticalAlign: .top,
+                    textStyleTokenRef: .body
+                )),
+                parentId: cardId,
+                frame: CanvasRect(x: 18, y: 54, width: 420, height: 40),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .hug),
+                fills: [.solid(textSecondary, token: .textSecondary)]
+            )
+            let btnInst = CanvasNodeModel(
+                id: btnInstId,
+                name: "CTA Instance",
+                kind: .componentInstance(CanvasComponentInstanceData(masterId: btnMasterId)),
+                parentId: cardId,
+                frame: CanvasRect(x: 18, y: 110, width: 132, height: 40),
+                layoutSizing: CanvasLayoutSizing(horizontal: .hug, vertical: .hug)
+            )
+            let cardFrame = CanvasNodeModel(
+                id: cardId,
+                name: "Primary Workspace Panel",
+                kind: .frame(preset: nil),
+                parentId: mainPaneId,
+                childIds: [cardTitleId, cardSubId, btnInstId],
+                frame: CanvasRect(x: 20, y: 20, width: 460, height: 180),
+                autoLayout: CanvasAutoLayoutConfig(
+                    axis: .vertical,
+                    gap: 12,
+                    padding: .all(18),
+                    primaryAlign: .start,
+                    crossAlign: .start,
+                    wrap: false,
+                    spacingTokenRef: .md
+                ),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .hug),
+                fills: [.solid(surfaceElevated, token: .surfaceElevated)],
+                strokes: [CanvasStrokeLayer(paint: .solid(borderColor, token: .border), width: 1, align: .inside)],
+                cornerRadius: .all(8),
+                radiusTokenRef: .sm
+            )
+            let mainPane = CanvasNodeModel(
+                id: mainPaneId,
+                name: "Detail Canvas",
+                kind: .frame(preset: nil),
+                parentId: screenId,
+                childIds: [cardId],
+                frame: CanvasRect(x: 196, y: 0, width: 524, height: 520),
+                autoLayout: CanvasAutoLayoutConfig(
+                    axis: .vertical,
+                    gap: 16,
+                    padding: .all(20),
+                    primaryAlign: .start,
+                    crossAlign: .stretch,
+                    wrap: false,
+                    spacingTokenRef: .md
+                ),
+                layoutSizing: CanvasLayoutSizing(horizontal: .fill, vertical: .fill),
+                fills: [.solid(canvasColor, token: .canvas)]
+            )
+            let screenFrame = CanvasNodeModel(
+                id: screenId,
+                name: "\(projectName) — Split Workbench",
+                kind: .frame(preset: .desktopWeb),
+                parentId: nil,
+                childIds: [railId, mainPaneId],
+                frame: CanvasRect(x: 80, y: 80, width: 720, height: 520),
+                clipsContent: true,
+                autoLayout: CanvasAutoLayoutConfig(
+                    axis: .horizontal,
+                    gap: 0,
+                    padding: .zero,
+                    primaryAlign: .start,
+                    crossAlign: .stretch,
+                    wrap: false
+                ),
+                fills: [.solid(canvasColor, token: .canvas)],
+                strokes: [CanvasStrokeLayer(paint: .solid(borderColor, token: .border), width: 1, align: .inside)],
+                cornerRadius: .all(12),
+                radiusTokenRef: .md
+            )
+            for n in [railTitle, railNav, railFrame, cardTitle, cardSub, btnInst, cardFrame, mainPane, screenFrame] {
+                page.nodes[n.id] = n
+            }
+            page.rootNodeIds.append(screenId)
+            return page
+        }
 
         let screenId = UUID()
         let headerRowId = UUID()
@@ -1050,19 +1296,6 @@ public enum CanvasStarterBuilder {
             page.nodes[n.id] = n
         }
         page.rootNodeIds.append(contentsOf: [screenId, secBtnId])
-
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        fmt.timeZone = TimeZone(identifier: "UTC")
-
-        return CanvasDocumentModel(
-            schemaVersion: 1,
-            id: UUID(),
-            name: "\(projectName) Canvas",
-            revision: 1,
-            pages: [page],
-            activePageId: page.id,
-            updatedAt: fmt.string(from: Date())
-        )
+        return page
     }
 }

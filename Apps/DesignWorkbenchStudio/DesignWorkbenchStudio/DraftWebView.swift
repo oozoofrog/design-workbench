@@ -171,6 +171,7 @@ struct DraftWebView: View {
     let token: String?
     let reloadNonce: Int
     var schemeLoader: DraftSchemeHandler.Loader? = nil
+    var grayscaleWireframe: Bool = false
 
     @State private var isLoading: Bool = true
     @State private var pageTitle: String = ""
@@ -183,6 +184,7 @@ struct DraftWebView: View {
                 token: token,
                 reloadNonce: reloadNonce,
                 schemeLoader: schemeLoader,
+                grayscaleWireframe: grayscaleWireframe,
                 isLoading: $isLoading,
                 pageTitle: $pageTitle,
                 loadError: $loadError
@@ -217,6 +219,7 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
     var lastLoadedURL: URL?
     var lastLoadedToken: String?
     var lastReloadNonce: Int = -1
+    var grayscaleWireframeEnabled: Bool = false
     var isLoadingBinding: Binding<Bool>
     var pageTitleBinding: Binding<String>
     var loadErrorBinding: Binding<String?>
@@ -231,20 +234,54 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
         self.loadErrorBinding = loadError
     }
 
+    func applyGrayscaleWireframe(in webView: WKWebView, enabled: Bool) {
+        grayscaleWireframeEnabled = enabled
+        let js: String
+        if enabled {
+            js = """
+            (function(){
+              var id = 'dw-wireframe-silhouette-style';
+              if (!document.getElementById(id)) {
+                var s = document.createElement('style');
+                s.id = id;
+                s.textContent = 'html { filter: grayscale(1) !important; } * { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif !important; }';
+                (document.head || document.documentElement).appendChild(s);
+              }
+            })();
+            """
+        } else {
+            js = """
+            (function(){
+              var el = document.getElementById('dw-wireframe-silhouette-style');
+              if (el) el.remove();
+            })();
+            """
+        }
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func loadIfNeeded(
         in webView: WKWebView,
         url: URL,
         token: String?,
         reloadNonce: Int,
-        schemeLoader: DraftSchemeHandler.Loader?
+        schemeLoader: DraftSchemeHandler.Loader?,
+        grayscaleWireframe: Bool
     ) {
         schemeHandler.setLoader(schemeLoader)
+        let wireframeChanged = grayscaleWireframeEnabled != grayscaleWireframe
+        grayscaleWireframeEnabled = grayscaleWireframe
 
         let shouldReload =
             lastLoadedURL != url ||
             lastLoadedToken != token ||
             lastReloadNonce != reloadNonce
-        guard shouldReload else { return }
+        if !shouldReload {
+            if wireframeChanged {
+                applyGrayscaleWireframe(in: webView, enabled: grayscaleWireframe)
+            }
+            return
+        }
 
         lastLoadedURL = url
         lastLoadedToken = token
@@ -264,6 +301,9 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoadingBinding.wrappedValue = false
         pageTitleBinding.wrappedValue = webView.title ?? ""
+        if grayscaleWireframeEnabled {
+            applyGrayscaleWireframe(in: webView, enabled: true)
+        }
     }
 
     func webView(
@@ -291,6 +331,7 @@ private struct DraftWebRepresentable: NSViewRepresentable {
     let token: String?
     let reloadNonce: Int
     let schemeLoader: DraftSchemeHandler.Loader?
+    let grayscaleWireframe: Bool
     @Binding var isLoading: Bool
     @Binding var pageTitle: String
     @Binding var loadError: String?
@@ -310,7 +351,8 @@ private struct DraftWebRepresentable: NSViewRepresentable {
             url: url,
             token: token,
             reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader
+            schemeLoader: schemeLoader,
+            grayscaleWireframe: grayscaleWireframe
         )
         return webView
     }
@@ -321,7 +363,8 @@ private struct DraftWebRepresentable: NSViewRepresentable {
             url: url,
             token: token,
             reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader
+            schemeLoader: schemeLoader,
+            grayscaleWireframe: grayscaleWireframe
         )
     }
 }
@@ -331,6 +374,7 @@ private struct DraftWebRepresentable: UIViewRepresentable {
     let token: String?
     let reloadNonce: Int
     let schemeLoader: DraftSchemeHandler.Loader?
+    let grayscaleWireframe: Bool
     @Binding var isLoading: Bool
     @Binding var pageTitle: String
     @Binding var loadError: String?
@@ -350,7 +394,8 @@ private struct DraftWebRepresentable: UIViewRepresentable {
             url: url,
             token: token,
             reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader
+            schemeLoader: schemeLoader,
+            grayscaleWireframe: grayscaleWireframe
         )
         return webView
     }
@@ -361,7 +406,8 @@ private struct DraftWebRepresentable: UIViewRepresentable {
             url: url,
             token: token,
             reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader
+            schemeLoader: schemeLoader,
+            grayscaleWireframe: grayscaleWireframe
         )
     }
 }

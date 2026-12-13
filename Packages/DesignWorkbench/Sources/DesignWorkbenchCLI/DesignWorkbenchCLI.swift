@@ -151,6 +151,7 @@ func runOpen(_ args: [String], projectDir: String) async throws -> Never {
 
     let absProject = DWPath.resolve(projectDir)
     let sessionPath = DWPath.join(absProject, ".design-env", "session.json")
+    let rawSession = try? DWJSON.parse(try DWFile.readText(sessionPath))
     let session: SessionSpec
     switch try SchemaValidator.load(sessionPath, validator: SchemaValidator.validateSessionSpec) {
     case .success(let spec):
@@ -158,6 +159,7 @@ func runOpen(_ args: [String], projectDir: String) async throws -> Never {
     case .failure(let failure):
         throw CLIError("Invalid \(sessionPath):\n\(failure.description)")
     }
+    let advisories = rawSession.map { SchemaValidator.sessionAdvisories($0, projectDir: absProject) } ?? []
 
     let mounted = try DraftMounting.resolveMountedDrafts(
         projectDir: absProject,
@@ -195,6 +197,9 @@ func runOpen(_ args: [String], projectDir: String) async throws -> Never {
     if waitMode {
         if !asJson {
             writeStderr(summary)
+            for advisory in advisories {
+                writeStderr("[advisory] \(advisory)")
+            }
         }
         let duration: Duration? = timeoutSec.map { .seconds($0) }
         let outcome = try await ProjectDecisionWatcher.waitForDecision(
@@ -242,17 +247,24 @@ func runOpen(_ args: [String], projectDir: String) async throws -> Never {
     }
 
     if asJson {
-        let payload = JSONValue.object([
+        var obj: [String: JSONValue] = [
             "ok": .bool(true),
             "projectId": .string(projectId),
             "projectDir": .string(absProject),
             "round": .number(Double(session.round)),
             "draftCount": .number(Double(mounted.count)),
             "appUrl": .string(appUrl),
-        ])
+        ]
+        if !advisories.isEmpty {
+            obj["advisories"] = .array(advisories.map(JSONValue.string))
+        }
+        let payload = JSONValue.object(obj)
         writeStdout(prettyJSON(payload))
     } else {
         writeStdout(summary)
+        for advisory in advisories {
+            writeStderr("[advisory] \(advisory)")
+        }
     }
     exit(0)
 }

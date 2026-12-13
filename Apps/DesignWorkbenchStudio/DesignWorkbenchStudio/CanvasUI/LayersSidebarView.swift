@@ -37,6 +37,15 @@ struct LayersSidebarView: View {
                             .font(.subheadline.weight(isActive ? .semibold : .regular))
                             .lineLimit(1)
                         Spacer()
+                        if let cid = page.candidateId, !cid.isEmpty {
+                            Text(cid)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                                .lineLimit(1)
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)

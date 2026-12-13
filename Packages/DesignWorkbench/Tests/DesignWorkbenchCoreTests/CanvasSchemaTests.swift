@@ -42,6 +42,8 @@ struct CanvasSchemaTests {
 
         let decoded = try JSONDecoder().decode(CanvasDocumentModel.self, from: data)
         #expect(decoded == doc)
+        #expect(decoded.pages.count == session.candidates.count)
+        #expect(decoded.pages.map(\.candidateId) == session.candidates.map { Optional($0.id) })
     }
 
     @Test func validatorRejectsMissingChildrenCyclesAndBrokenMasters() {

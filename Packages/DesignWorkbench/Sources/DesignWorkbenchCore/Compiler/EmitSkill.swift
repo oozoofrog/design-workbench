@@ -30,6 +30,13 @@ public enum EmitSkill {
             ? "- Avoid generic AI SaaS clichés (purple hero gradients, unrequested cream/terracotta combos, decorative 01/02/03 badges)."
             : decisions.rejectedPatterns.map { "- Do NOT introduce `\($0)`." }.joined(separator: "\n")
 
+        let layoutLine: String
+        if let lp = c.layoutProfile {
+            layoutLine = "\n- **Layout Architecture**: `\(lp.navigation.rawValue)` · `\(lp.contentLayout.rawValue)` · `\(lp.surfaceTreatment.rawValue)` · `\(lp.viewportFocus.rawValue)`"
+        } else {
+            layoutLine = ""
+        }
+
         return """
             ---
             name: \(skillName)
@@ -42,7 +49,7 @@ public enum EmitSkill {
 
             ## Locked Identity
             - **Direction**: \(c.name) (`\(c.id)`)
-            - **Metaphor**: \(c.referenceMetaphor)
+            - **Metaphor**: \(c.referenceMetaphor)\(layoutLine)
             - **Key Accent**: `\(tokens.color.light.accent.value)` (Light) / `\(tokens.color.dark.accent.value)` (Dark)
             - **Source of Truth**: `.design-env/tokens.json`\(tokens3d != nil ? " + `.design-env/tokens.3d.json`" : "") + `DESIGN.md`
 

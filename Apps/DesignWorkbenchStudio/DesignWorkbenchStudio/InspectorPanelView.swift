@@ -45,9 +45,12 @@ struct InspectorPanelView: View {
                                         store.selectedCandidateId = option.id
                                     } label: {
                                         HStack(spacing: 5) {
+                                            Image(systemName: option.effectiveLayoutProfile.systemImage)
+                                                .font(.caption2)
+                                                .foregroundStyle(active ? Color.accentColor : .secondary)
                                             Circle()
                                                 .fill(Color(hex: option.palette.light.accent))
-                                                .frame(width: 8, height: 8)
+                                                .frame(width: 7, height: 7)
                                             Text(option.name)
                                                 .font(.caption.weight(active ? .semibold : .regular))
                                         }
@@ -73,6 +76,19 @@ struct InspectorPanelView: View {
                     Text(candidate.rationale)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    let lp = candidate.effectiveLayoutProfile
+                    HStack(spacing: 6) {
+                        Image(systemName: lp.systemImage)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(lp.badgeSummary)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                     if let notes = candidate.appleNotes, !notes.isEmpty {
                         Text(notes)
                             .font(.caption2)

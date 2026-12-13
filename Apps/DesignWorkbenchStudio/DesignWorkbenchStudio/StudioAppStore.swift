@@ -180,6 +180,7 @@ final class StudioAppStore {
     var centerStageMode: CenterStageMode = .specimen
     var previewAppearance: PreviewAppearanceMode = .system
     var previewHighContrast: Bool = false
+    var previewGrayscaleWireframe: Bool = false
     var stressState: SpecimenStressState = .normal
     var draftReloadNonce: Int = 0
     var lastDraftUpdatedLabel: String?
@@ -685,6 +686,7 @@ final class StudioAppStore {
         isApplyingRemoteState = false
         canvasEditor.onSaveProjectCanvas = nil
         canvasEditor.loadProjectCanvasData(nil, fallbackSession: sample, theme: nil)
+        syncCanvasPageToCandidate(selectedCandidateId)
     }
 
     private func loadProjectCanvas(projectId: String?, target: StudioConnectionTarget?) async {
@@ -702,6 +704,7 @@ final class StudioAppStore {
         }
         #endif
         canvasEditor.loadProjectCanvasData(loadedData, fallbackSession: session, theme: nil)
+        syncCanvasPageToCandidate(selectedCandidateId)
     }
 
     private func reloadActiveProjectCanvas() async {
@@ -1010,11 +1013,19 @@ final class StudioAppStore {
         if let candidate3D = candidate.default3D {
             dials3D = candidate3D
         }
-        if activeDraft?.candidateId != nil,
-           let matchingDraft = drafts.first(where: { $0.candidateId == candidate.id }) {
+        if let matchingDraft = drafts.first(where: { $0.candidateId == candidate.id }) {
             activeDraftId = matchingDraft.id
         }
         isApplyingRemoteState = false
+        syncCanvasPageToCandidate(candidate.id)
+    }
+
+    func syncCanvasPageToCandidate(_ candidateId: String) {
+        guard !candidateId.isEmpty,
+              let matchingPage = canvasEditor.document.pages.first(where: { $0.candidateId == candidateId }),
+              canvasEditor.document.activePageId != matchingPage.id
+        else { return }
+        canvasEditor.selectPage(matchingPage.id)
     }
 
     private func scheduleLiveStatePush() {
@@ -1200,7 +1211,13 @@ final class StudioAppStore {
                         backdropLight: "#F7F5F0",
                         backdropDark: "#121518"
                     ),
-                    appleNotes: "Native NavigationSplitView with inset grouped inspector."
+                    layoutProfile: LayoutProfile(
+                        navigation: .topTabs,
+                        surfaceTreatment: .tonalFlat,
+                        contentLayout: .singleColumn,
+                        viewportFocus: .editorialIndex
+                    ),
+                    appleNotes: "Editorial top-tab folio with generous tonal spacing and single-column reading focus."
                 ),
                 CandidateDirection(
                     id: "precision-grid",
@@ -1234,7 +1251,13 @@ final class StudioAppStore {
                         backdropLight: "#F4F5F7",
                         backdropDark: "#0E1014"
                     ),
-                    appleNotes: "Tight hairline dividers and monospace numeric readouts."
+                    layoutProfile: LayoutProfile(
+                        navigation: .sidebarRail,
+                        surfaceTreatment: .hairlineGrid,
+                        contentLayout: .masterDetail,
+                        viewportFocus: .immediateWorkspace
+                    ),
+                    appleNotes: "Left sidebar rail with 1px hairline master-detail table and monospace numeric readouts."
                 )
             ],
             drafts: nil
