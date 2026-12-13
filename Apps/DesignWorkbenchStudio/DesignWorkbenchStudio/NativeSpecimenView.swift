@@ -6,6 +6,7 @@ struct NativeSpecimenView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedItemIndex: Int = 0
     @State private var activeNavIndex: Int = 0
+    @State private var motionPulse = false
 
     private var effectiveProfile: LayoutProfile {
         store.selectedCandidate?.effectiveLayoutProfile ?? LayoutProfile(
@@ -45,6 +46,15 @@ struct NativeSpecimenView: View {
             .spring(response: theme.springResponse, dampingFraction: theme.springDamping),
             value: store.dials
         )
+        .animation(
+            .spring(response: theme.springResponse, dampingFraction: theme.springDamping),
+            value: theme
+        )
+        .animation(
+            .spring(response: theme.springResponse, dampingFraction: theme.springDamping),
+            value: motionPulse
+        )
+        .onChange(of: store.dials.motion) { _, _ in motionPulse.toggle() }
     }
 
     private func candidateBar(candidates: [CandidateDirection]) -> some View {
@@ -180,7 +190,8 @@ struct NativeSpecimenView: View {
         .overlay(
             RoundedRectangle(cornerRadius: outerCornerRadius(for: profile))
                 .strokeBorder(
-                    Color(hex: store.previewGrayscaleWireframe ? theme.scheme.borderStrong : outerBorderHex(for: profile)),
+                    Color(hex: store.previewGrayscaleWireframe ? theme.scheme.borderStrong : outerBorderHex(for: profile))
+                        .opacity(profile.surfaceTreatment == .tonalFlat && !store.previewGrayscaleWireframe ? theme.tonalBorderOpacity : 1),
                     lineWidth: outerBorderWidth(for: profile)
                 )
         )
@@ -189,7 +200,7 @@ struct NativeSpecimenView: View {
 
     private func outerCornerRadius(for profile: LayoutProfile) -> CGFloat {
         switch profile.surfaceTreatment {
-        case .hairlineGrid: min(4, theme.radiusSM)
+        case .hairlineGrid: theme.radiusSM * 0.5
         case .tonalFlat: theme.radiusMD
         case .insetGrouped, .elevatedCards: theme.radiusLG
         }
@@ -205,7 +216,7 @@ struct NativeSpecimenView: View {
 
     private func outerBorderWidth(for profile: LayoutProfile) -> CGFloat {
         switch profile.surfaceTreatment {
-        case .tonalFlat: store.previewGrayscaleWireframe ? 1 : 0.5
+        case .tonalFlat: store.previewGrayscaleWireframe ? max(1, theme.borderWidth) : max(0.5, theme.borderWidth * 0.65)
         case .hairlineGrid: max(1, theme.borderWidth)
         case .insetGrouped, .elevatedCards: theme.borderWidth
         }
@@ -245,7 +256,7 @@ struct NativeSpecimenView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background(
-                            RoundedRectangle(cornerRadius: profile.surfaceTreatment == .hairlineGrid ? 2 : theme.radiusSM)
+                            RoundedRectangle(cornerRadius: theme.radiusSM * profile.surfaceTreatment.radiusMultiplier)
                                 .fill(isActive ? Color(hex: theme.scheme.surfaceElevated) : .clear)
                         )
                     }
@@ -505,6 +516,7 @@ struct NativeSpecimenView: View {
                     Text(item.status)
                         .font(.system(size: theme.captionSize, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Color(hex: theme.scheme.accent))
+                        .offset(x: motionPulse ? -4 : 0)
                         .frame(width: 84, alignment: .trailing)
                     Text(item.meta)
                         .font(.system(size: theme.captionSize, design: .monospaced))
@@ -518,7 +530,7 @@ struct NativeSpecimenView: View {
         }
         .background(Color(hex: theme.scheme.surface))
         .overlay(
-            RoundedRectangle(cornerRadius: profile.surfaceTreatment == .hairlineGrid ? 2 : theme.radiusSM)
+            RoundedRectangle(cornerRadius: theme.radiusSM * profile.surfaceTreatment.radiusMultiplier)
                 .strokeBorder(Color(hex: theme.scheme.borderStrong), lineWidth: max(1, theme.borderWidth))
         )
     }
@@ -550,6 +562,7 @@ struct NativeSpecimenView: View {
                         Text(item.status)
                             .font(.system(size: 10, weight: .medium, design: activeFontDesign))
                             .foregroundStyle(Color(hex: theme.scheme.accent))
+                            .offset(x: motionPulse ? -4 : 0)
                     }
                     .padding(8)
                     .background(
@@ -873,9 +886,10 @@ struct NativeSpecimenView: View {
             .padding(.horizontal, theme.spacingMD)
             .padding(.vertical, theme.spacingSM)
             .background(
-                RoundedRectangle(cornerRadius: profile.surfaceTreatment == .hairlineGrid ? 2 : theme.radiusSM)
+                RoundedRectangle(cornerRadius: theme.radiusSM * profile.surfaceTreatment.radiusMultiplier)
                     .fill(Color(hex: theme.scheme.accent))
             )
+            .scaleEffect(motionPulse ? 1.05 : 1)
     }
 
     private func secondaryActionButton(_ title: String, profile: LayoutProfile) -> some View {
@@ -886,11 +900,11 @@ struct NativeSpecimenView: View {
             .padding(.horizontal, theme.spacingMD)
             .padding(.vertical, theme.spacingSM)
             .background(
-                RoundedRectangle(cornerRadius: profile.surfaceTreatment == .hairlineGrid ? 2 : theme.radiusSM)
+                RoundedRectangle(cornerRadius: theme.radiusSM * profile.surfaceTreatment.radiusMultiplier)
                     .fill(Color(hex: theme.scheme.surfaceElevated))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: profile.surfaceTreatment == .hairlineGrid ? 2 : theme.radiusSM)
+                RoundedRectangle(cornerRadius: theme.radiusSM * profile.surfaceTreatment.radiusMultiplier)
                     .strokeBorder(Color(hex: theme.scheme.borderStrong), lineWidth: theme.borderWidth)
             )
     }
@@ -936,7 +950,7 @@ private struct SpecimenCardStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         let radius: CGFloat = switch profile.surfaceTreatment {
-        case .hairlineGrid: min(2, theme.radiusSM)
+        case .hairlineGrid: theme.radiusSM * 0.5
         case .tonalFlat: theme.radiusSM
         case .insetGrouped, .elevatedCards: theme.radiusMD
         }
@@ -945,7 +959,7 @@ private struct SpecimenCardStyle: ViewModifier {
         case .hairlineGrid, .insetGrouped, .elevatedCards: theme.scheme.surfaceElevated
         }
         let borderWidth: CGFloat = switch profile.surfaceTreatment {
-        case .tonalFlat: wireframe ? 1 : 0
+        case .tonalFlat: wireframe ? max(1, theme.borderWidth) : max(0.5, theme.borderWidth * 0.65)
         case .hairlineGrid: max(1, theme.borderWidth)
         case .insetGrouped, .elevatedCards: theme.borderWidth
         }
@@ -955,7 +969,8 @@ private struct SpecimenCardStyle: ViewModifier {
             .overlay(
                 RoundedRectangle(cornerRadius: radius)
                     .strokeBorder(
-                        Color(hex: wireframe ? theme.scheme.borderStrong : theme.scheme.border),
+                        Color(hex: wireframe ? theme.scheme.borderStrong : theme.scheme.border)
+                            .opacity(profile.surfaceTreatment == .tonalFlat && !wireframe ? theme.tonalBorderOpacity : 1),
                         lineWidth: borderWidth
                     )
             )
@@ -965,4 +980,14 @@ private struct SpecimenCardStyle: ViewModifier {
                 y: 3
             )
     }
+}
+
+private extension LayoutSurfaceTreatment {
+    /// Preserves archetype character: hairline grids stay tighter than other treatments but still follow Roundness.
+    var radiusMultiplier: CGFloat { self == .hairlineGrid ? 0.5 : 1 }
+}
+
+private extension ResolvedStudioTheme {
+    /// Tonal-flat borders fade in smoothly with Border Clarity (0.15 → 0.95).
+    var tonalBorderOpacity: Double { 0.15 + borderClarityFactor * 0.80 }
 }

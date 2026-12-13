@@ -43,20 +43,21 @@ public enum TokenResolver {
         _ base: SemanticColorScheme, _ dials: DialSettings, isDark: Bool
     ) -> SemanticColorScheme {
         let warmthDelta = (clamp(dials.warmth, 0, 100) - 50) / 50
-        let shiftStrength = abs(warmthDelta) * 0.055
+        let shiftStrength = abs(warmthDelta) * 0.22
         let targetTint =
             warmthDelta >= 0
-            ? (isDark ? "#29231D" : "#F7F3EC")
-            : (isDark ? "#111722" : "#EDF2F8")
+            ? (isDark ? "#2D2116" : "#F5E6CE")
+            : (isDark ? "#0D1829" : "#DCE8F7")
 
         let borderFactor = clamp(dials.borderClarity, 0, 100) / 100
-        let adjustedBorder = mixHex(base.surface, base.borderStrong, 0.22 + borderFactor * 0.56)
-        let adjustedBorderStrong = mixHex(base.borderStrong, base.textPrimary, borderFactor * 0.25)
+        let mixedBorder = mixHex(base.surface, base.borderStrong, 0.08 + borderFactor * 0.92)
+        let adjustedBorder = mixHex(mixedBorder, targetTint, shiftStrength * 0.5)
+        let adjustedBorderStrong = mixHex(base.borderStrong, base.textPrimary, borderFactor * 0.55)
 
         return SemanticColorScheme(
             canvas: mixHex(base.canvas, targetTint, shiftStrength),
-            surface: mixHex(base.surface, targetTint, shiftStrength * 0.8),
-            surfaceElevated: mixHex(base.surfaceElevated, targetTint, shiftStrength * 0.6),
+            surface: mixHex(base.surface, targetTint, shiftStrength * 0.78),
+            surfaceElevated: mixHex(base.surfaceElevated, targetTint, shiftStrength * 0.55),
             textPrimary: base.textPrimary.uppercased(),
             textSecondary: base.textSecondary.uppercased(),
             border: adjustedBorder,
@@ -132,30 +133,30 @@ public enum TokenResolver {
         let hcLight = buildHighContrast(light, candidate.palette.highContrastLight, isDark: false)
         let hcDark = buildHighContrast(dark, candidate.palette.highContrastDark, isDark: true)
 
-        let densityScale = 1.25 - (clamp(dials.density, 0, 100) / 100) * 0.45
+        let densityScale = 1.40 - (clamp(dials.density, 0, 100) / 100) * 0.75
         func px(_ base: Double) -> String {
             "\(cleanNumber(Swift.max(2, jsRound(base * densityScale))))px"
         }
 
         let rFactor = clamp(dials.roundness, 0, 100) / 100
-        let radiusSm = "\(cleanNumber(jsRound(rFactor * 8)))px"
-        let radiusMd = "\(cleanNumber(jsRound(rFactor * 14)))px"
-        let radiusLg = "\(cleanNumber(jsRound(rFactor * 22)))px"
+        let radiusSm = "\(cleanNumber(jsRound(rFactor * 10)))px"
+        let radiusMd = "\(cleanNumber(jsRound(rFactor * 18)))px"
+        let radiusLg = "\(cleanNumber(jsRound(rFactor * 28)))px"
 
         let bFactor = clamp(dials.borderClarity, 0, 100) / 100
-        let borderWidth = bFactor >= 0.7 ? "1.5px" : "1px"
-        let strongWidth = bFactor >= 0.5 ? "2px" : "1.5px"
+        let borderWidth = "\(cleanNumber(((0.5 + bFactor * 2.0) * 4).rounded() / 4))px"
+        let strongWidth = "\(cleanNumber(((1.0 + bFactor * 2.0) * 4).rounded() / 4))px"
 
         let mFactor = clamp(dials.motion, 0, 100) / 100
-        let fastMs = jsRound(70 + mFactor * 90)
-        let baseMs = jsRound(120 + mFactor * 160)
-        let slowMs = jsRound(200 + mFactor * 240)
+        let fastMs = jsRound(60 + mFactor * 140)
+        let baseMs = jsRound(100 + mFactor * 260)
+        let slowMs = jsRound(160 + mFactor * 380)
         let easing =
             mFactor < 0.35
             ? "cubic-bezier(0.2, 0, 0, 1)"
             : (mFactor < 0.7 ? "cubic-bezier(0.22, 1, 0.36, 1)" : "cubic-bezier(0.34, 1.35, 0.64, 1)")
-        let springResponse = round(0.18 + mFactor * 0.28, 2)
-        let springDamping = round(0.95 - mFactor * 0.25, 2)
+        let springResponse = round(0.08 + mFactor * 0.50, 2)
+        let springDamping = round(0.98 - mFactor * 0.46, 2)
 
         let base = candidate.typography.baseSizePx
         let ratio = candidate.typography.scaleRatio

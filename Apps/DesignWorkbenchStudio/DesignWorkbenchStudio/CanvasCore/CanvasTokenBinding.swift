@@ -56,6 +56,13 @@ enum CanvasTokenBinding {
         node.strokes.filter(\.enabled).map { stroke in
             var copy = stroke
             copy.paint = resolvePaint(stroke.paint, theme: theme)
+            if let theme {
+                switch stroke.paint.tokenRef {
+                case .border: copy.width = Double(theme.borderWidth)
+                case .borderStrong: copy.width = Double(theme.strongBorderWidth)
+                default: break
+                }
+            }
             return copy
         }
     }
@@ -86,8 +93,17 @@ enum CanvasTokenBinding {
 
     static func resolvedAutoLayout(for node: CanvasNode, theme: ResolvedStudioTheme?) -> AutoLayoutConfig? {
         guard var config = node.autoLayout else { return nil }
-        if let spacingRef = config.spacingTokenRef ?? node.spacingTokenRef {
+        let spacingRef = config.spacingTokenRef ?? node.spacingTokenRef
+        if let spacingRef {
             config.gap = resolveSpacing(spacingRef, fallback: config.gap, theme: theme)
+        }
+        if let theme {
+            let scale = Double(theme.densityScale)
+            func scaled(_ v: Double) -> Double { max(0, (v * scale * 2).rounded() / 2) }
+            config.padding = EdgeInsetsData(
+                top: scaled(config.padding.top), right: scaled(config.padding.right),
+                bottom: scaled(config.padding.bottom), left: scaled(config.padding.left))
+            if spacingRef == nil || theme == nil { config.gap = scaled(config.gap) }
         }
         return config
     }

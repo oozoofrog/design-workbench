@@ -3,6 +3,8 @@ import SwiftUI
 struct InspectorPanelView: View {
     @Bindable var store: StudioAppStore
     @State private var customRejectedPattern: String = ""
+    @State private var motionThumbAtEnd = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private let suggestedRejections = [
         "Generic blue glassmorphic gradient",
@@ -105,11 +107,11 @@ struct InspectorPanelView: View {
     private var dialsSection: some View {
         GroupBox {
             VStack(spacing: 12) {
-                dialSlider(title: "Density", leftLabel: "Spacious", rightLabel: "Dense", value: $store.dials.density)
-                dialSlider(title: "Warmth", leftLabel: "Cool", rightLabel: "Warm", value: $store.dials.warmth)
-                dialSlider(title: "Border Clarity", leftLabel: "Soft", rightLabel: "Crisp", value: $store.dials.borderClarity)
-                dialSlider(title: "Roundness", leftLabel: "Sharp", rightLabel: "Pill", value: $store.dials.roundness)
-                dialSlider(title: "Motion", leftLabel: "Immediate", rightLabel: "Spring", value: $store.dials.motion)
+                dialSlider(title: "Density", leftLabel: "Spacious", rightLabel: "Dense", value: $store.dials.density, readout: readout(for: "Density"))
+                dialSlider(title: "Warmth", leftLabel: "Cool", rightLabel: "Warm", value: $store.dials.warmth, readout: readout(for: "Warmth"))
+                dialSlider(title: "Border Clarity", leftLabel: "Soft", rightLabel: "Crisp", value: $store.dials.borderClarity, readout: readout(for: "Border Clarity"))
+                dialSlider(title: "Roundness", leftLabel: "Sharp", rightLabel: "Pill", value: $store.dials.roundness, readout: readout(for: "Roundness"))
+                dialSlider(title: "Motion", leftLabel: "Immediate", rightLabel: "Spring", value: $store.dials.motion, readout: readout(for: "Motion"))
 
                 HStack {
                     Spacer()
@@ -229,18 +231,27 @@ struct InspectorPanelView: View {
         title: String,
         leftLabel: String,
         rightLabel: String,
-        value: Binding<Double>
+        value: Binding<Double>,
+        readout: String? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
                     .font(.caption.weight(.medium))
                 Spacer()
+                if let readout {
+                    Text(readout)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
                 Text("\(Int(value.wrappedValue.rounded()))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             Slider(value: value, in: 0...100, step: 1)
+            if title == "Motion", let theme = liveTheme {
+                motionPreviewTrack(theme: theme)
+            }
             HStack {
                 Text(leftLabel)
                 Spacer()
@@ -264,6 +275,58 @@ struct InspectorPanelView: View {
             }
         )
     }
+
+    // MARK: - Live dial readouts
+
+    private var liveTheme: ResolvedStudioTheme? {
+        guard let candidate = store.selectedCandidate else { return nil }
+        return StudioTokenMath.resolveTheme(
+            candidate: candidate, dials: store.dials, isDark: colorScheme == .dark, isHighContrast: false)
+    }
+
+    private func pt(_ value: CGFloat) -> String {
+        let rounded = (Double(value) * 100).rounded() / 100
+        return rounded == rounded.rounded() ? "\(Int(rounded))pt" : String(format: "%.2fpt", rounded)
+    }
+
+    private func readout(for title: String) -> String? {
+        guard let theme = liveTheme else { return nil }
+        switch title {
+        case "Density": return "pad \(pt(theme.panelPadding))"
+        case "Warmth":
+            if theme.warmthDelta > 0.1 { return "Warm" }
+            if theme.warmthDelta < -0.1 { return "Cool" }
+            return "Neutral"
+        case "Border Clarity": return pt(theme.borderWidth)
+        case "Roundness": return pt(theme.radiusMD)
+        case "Motion": return String(format: "%.2fs", Double(theme.durationBaseMs) / 1000)
+        default: return nil
+        }
+    }
+
+    /// Compact spring preview: the thumb springs between both ends using the live spring tokens.
+    private func motionPreviewTrack(theme: ResolvedStudioTheme) -> some View {
+        let spring = Animation.spring(response: theme.springResponse, dampingFraction: theme.springDamping)
+        return GeometryReader { proxy in
+            let thumbWidth: CGFloat = 28
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary).frame(height: 6)
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: thumbWidth, height: 12)
+                    .offset(x: motionThumbAtEnd ? proxy.size.width - thumbWidth : 0)
+                    .animation(spring, value: motionThumbAtEnd)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { motionThumbAtEnd.toggle() }
+        }
+        .frame(height: 16)
+        .onChange(of: store.dials.motion) { _, _ in motionThumbAtEnd.toggle() }
+        .accessibilityLabel("Motion spring preview")
+        .accessibilityHint("Tap to replay")
+    }
+
 }
 
 struct DecisionActionBarView: View {

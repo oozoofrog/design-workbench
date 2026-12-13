@@ -44,6 +44,8 @@ struct FigmaCanvasView: View {
 
                 // 1. High-DPI CoreGraphics Vector Canvas
                 Canvas { context, canvasSize in
+                    // Touch theme + revision so dial changes always invalidate the draw.
+                    _ = (theme, editor.document.revision)
                     let topLeftWorld = editor.screenToWorld(.zero)
                     let bottomRightWorld = editor.screenToWorld(CGPoint(x: canvasSize.width, y: canvasSize.height))
                     let visibleWorld = CanvasRect(

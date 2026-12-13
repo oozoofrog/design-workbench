@@ -81,8 +81,8 @@ struct DesignWorkbenchStudioTests {
 
         #expect(denseCrisp.panelPadding < spacious.panelPadding)
         #expect(denseCrisp.radiusLG > spacious.radiusLG)
-        #expect(spacious.borderWidth == 1.0)
-        #expect(denseCrisp.borderWidth == 1.5)
+        #expect(spacious.borderWidth == 1.25)
+        #expect(denseCrisp.borderWidth == 2.0)
         #expect(spacious.captionSize < spacious.bodySize)
         #expect(spacious.bodySize < spacious.headlineSize)
         #expect(spacious.headlineSize < spacious.titleSize)
@@ -94,6 +94,74 @@ struct DesignWorkbenchStudioTests {
             isHighContrast: true
         )
         #expect(highContrast.scheme.textPrimary == "#FFFFFF")
+    }
+
+    private func liveCandidate() -> CandidateDirection {
+        let light = SemanticColorScheme(
+            canvas: "#F7F5F0", surface: "#FFFFFF", surfaceElevated: "#FFFDF9",
+            textPrimary: "#181A1F", textSecondary: "#5A606B", border: "#DCD7CD", borderStrong: "#B5AEA0",
+            accent: "#1F5E5B", accentForeground: "#FFFFFF", danger: "#B42318", success: "#146C43", warning: "#9A5B04")
+        let dark = SemanticColorScheme(
+            canvas: "#121518", surface: "#1A1E23", surfaceElevated: "#232930",
+            textPrimary: "#F2F4F7", textSecondary: "#9DA7B3", border: "#2E3640", borderStrong: "#4B5666",
+            accent: "#4FB3AA", accentForeground: "#0B1413", danger: "#F97066", success: "#47CD89", warning: "#FDB022")
+        return CandidateDirection(
+            id: "calm", name: "Calm", tagline: "Tag", rationale: "Rationale", referenceMetaphor: "Desk",
+            palette: CandidatePalette(light: light, dark: dark),
+            typography: TypographySpec(
+                displayFont: "New York", bodyFont: "SF Pro", monoFont: "SF Mono",
+                appleFontDesign: .serif, baseSizePx: 15, scaleRatio: 1.2),
+            defaultDials: DialSettings(density: 20, warmth: 70, borderClarity: 50, roundness: 50, motion: 40),
+            default3D: nil, appleNotes: nil, sceneNotes: nil)
+    }
+
+    private func liveTheme(density: Double = 50, warmth: Double = 50, border: Double = 50,
+                           roundness: Double = 50, motion: Double = 50) -> ResolvedStudioTheme {
+        StudioTokenMath.resolveTheme(
+            candidate: liveCandidate(),
+            dials: DialSettings(density: density, warmth: warmth, borderClarity: border, roundness: roundness, motion: motion),
+            isDark: false, isHighContrast: false)
+    }
+
+    @Test func allFiveDialsProduceMonotonicDistinctTokens() {
+        let d0 = liveTheme(density: 0), d1 = liveTheme(density: 100)
+        #expect(abs(d0.densityScale - 1.40) < 0.001 && abs(d1.densityScale - 0.65) < 0.001)
+        #expect(d0.panelPadding > d1.panelPadding * 1.8)
+
+        let cool = liveTheme(warmth: 0), warm = liveTheme(warmth: 100)
+        #expect(cool.warmthDelta == -1 && warm.warmthDelta == 1)
+        #expect(cool.scheme.canvas != warm.scheme.canvas)
+        #expect(cool.scheme.border != warm.scheme.border)
+
+        let b0 = liveTheme(border: 0), b1 = liveTheme(border: 100)
+        #expect(b0.borderWidth == 0.5 && b1.borderWidth == 2.5)
+        #expect(b0.strongBorderWidth == 1.0 && b1.strongBorderWidth == 3.0)
+        #expect(b1.borderClarityFactor > b0.borderClarityFactor)
+        #expect(liveTheme(border: 30).borderWidth < liveTheme(border: 60).borderWidth)
+
+        let r0 = liveTheme(roundness: 0), r1 = liveTheme(roundness: 100)
+        #expect(r0.radiusLG == 0 && r1.radiusSM == 10 && r1.radiusMD == 18 && r1.radiusLG == 28)
+
+        let m0 = liveTheme(motion: 0), m1 = liveTheme(motion: 100)
+        #expect(m1.springResponse > m0.springResponse && m1.springDamping < m0.springDamping)
+        #expect(m0.durationFastMs == 60 && m1.durationSlowMs == 540 && m1.durationBaseMs == 360)
+        #expect(m0.motionEasing != m1.motionEasing)
+        #expect(m0 != m1)
+    }
+
+    @Test func canvasBindingFollowsBorderAndDensityDials() {
+        let stroke = StrokeLayer(paint: .solid(CanvasRGBA(r: 0, g: 0, b: 0, a: 1), token: .border), width: 1)
+        var node = CanvasNode(name: "n", kind: .rectangle, frame: CanvasRect(x: 0, y: 0, width: 10, height: 10))
+        node.strokes = [stroke]
+        node.autoLayout = AutoLayoutConfig(gap: 12, padding: .all(16))
+        let soft = liveTheme(border: 0), crisp = liveTheme(border: 100)
+        #expect(CanvasTokenBinding.resolvedStrokes(for: node, theme: soft)[0].width == 0.5)
+        #expect(CanvasTokenBinding.resolvedStrokes(for: node, theme: crisp)[0].width == 2.5)
+        let spacious = CanvasTokenBinding.resolvedAutoLayout(for: node, theme: liveTheme(density: 0))!
+        let dense = CanvasTokenBinding.resolvedAutoLayout(for: node, theme: liveTheme(density: 100))!
+        #expect(spacious.padding.top > dense.padding.top)
+        #expect(spacious.gap > dense.gap)
+        #expect(CanvasTokenBinding.resolvedAutoLayout(for: node, theme: nil)?.padding.top == 16)
     }
 
     @Test func sseAccumulatorPreservesEmptyDelimiterLinesAndComments() {

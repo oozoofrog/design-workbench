@@ -22,6 +22,13 @@ struct ResolvedStudioTheme: Sendable, Equatable {
     let strongBorderWidth: CGFloat
     let springResponse: Double
     let springDamping: Double
+    let densityScale: CGFloat
+    let warmthDelta: Double
+    let borderClarityFactor: Double
+    let durationFastMs: Int
+    let durationBaseMs: Int
+    let durationSlowMs: Int
+    let motionEasing: String
     let captionSize: CGFloat
     let bodySize: CGFloat
     let calloutSize: CGFloat
@@ -80,21 +87,22 @@ enum StudioTokenMath {
         isDark: Bool
     ) -> SemanticColorScheme {
         let warmthDelta = (clamp(dials.warmth, min: 0, max: 100) - 50) / 50
-        let shiftStrength = abs(warmthDelta) * 0.055
+        let shiftStrength = abs(warmthDelta) * 0.22
         let targetTint: String = if warmthDelta >= 0 {
-            isDark ? "#29231D" : "#F7F3EC"
+            isDark ? "#2D2116" : "#F5E6CE"
         } else {
-            isDark ? "#111722" : "#EDF2F8"
+            isDark ? "#0D1829" : "#DCE8F7"
         }
 
         let borderFactor = clamp(dials.borderClarity, min: 0, max: 100) / 100
-        let adjustedBorder = mixHex(base.surface, base.borderStrong, weightB: 0.22 + borderFactor * 0.56)
-        let adjustedBorderStrong = mixHex(base.borderStrong, base.textPrimary, weightB: borderFactor * 0.25)
+        let mixedBorder = mixHex(base.surface, base.borderStrong, weightB: 0.08 + borderFactor * 0.92)
+        let adjustedBorder = mixHex(mixedBorder, targetTint, weightB: shiftStrength * 0.5)
+        let adjustedBorderStrong = mixHex(base.borderStrong, base.textPrimary, weightB: borderFactor * 0.55)
 
         return SemanticColorScheme(
             canvas: mixHex(base.canvas, targetTint, weightB: shiftStrength),
-            surface: mixHex(base.surface, targetTint, weightB: shiftStrength * 0.8),
-            surfaceElevated: mixHex(base.surfaceElevated, targetTint, weightB: shiftStrength * 0.6),
+            surface: mixHex(base.surface, targetTint, weightB: shiftStrength * 0.78),
+            surfaceElevated: mixHex(base.surfaceElevated, targetTint, weightB: shiftStrength * 0.55),
             textPrimary: base.textPrimary.uppercased(),
             textSecondary: base.textSecondary.uppercased(),
             border: adjustedBorder,
@@ -179,7 +187,7 @@ enum StudioTokenMath {
             adjusted
         }
 
-        let densityScale = 1.25 - (clamp(dials.density, min: 0, max: 100) / 100) * 0.45
+        let densityScale = 1.40 - (clamp(dials.density, min: 0, max: 100) / 100) * 0.75
         let px: (Double) -> CGFloat = { base in
             CGFloat(max(2, (base * densityScale).rounded()))
         }
@@ -188,8 +196,14 @@ enum StudioTokenMath {
         let bFactor = clamp(dials.borderClarity, min: 0, max: 100) / 100
         let mFactor = clamp(dials.motion, min: 0, max: 100) / 100
 
-        let springResponse = ((0.18 + mFactor * 0.28) * 100).rounded() / 100
-        let springDamping = ((0.95 - mFactor * 0.25) * 100).rounded() / 100
+        let springResponse = ((0.08 + mFactor * 0.50) * 100).rounded() / 100
+        let springDamping = ((0.98 - mFactor * 0.46) * 100).rounded() / 100
+
+        let borderWidth = ((0.5 + bFactor * 2.0) * 4).rounded() / 4
+        let strongBorderWidth = ((1.0 + bFactor * 2.0) * 4).rounded() / 4
+        let easing = mFactor < 0.35
+            ? "cubic-bezier(0.2, 0, 0, 1)"
+            : (mFactor < 0.7 ? "cubic-bezier(0.22, 1, 0.36, 1)" : "cubic-bezier(0.34, 1.35, 0.64, 1)")
 
         let base = max(12, candidate.typography.baseSizePx)
         let ratio = max(1.06, candidate.typography.scaleRatio)
@@ -202,13 +216,20 @@ enum StudioTokenMath {
             spacingLG: px(20),
             panelPadding: px(18),
             rowGap: px(10),
-            radiusSM: CGFloat((rFactor * 8).rounded()),
-            radiusMD: CGFloat((rFactor * 14).rounded()),
-            radiusLG: CGFloat((rFactor * 22).rounded()),
-            borderWidth: bFactor >= 0.7 ? 1.5 : 1.0,
-            strongBorderWidth: bFactor >= 0.5 ? 2.0 : 1.5,
+            radiusSM: CGFloat((rFactor * 10).rounded()),
+            radiusMD: CGFloat((rFactor * 18).rounded()),
+            radiusLG: CGFloat((rFactor * 28).rounded()),
+            borderWidth: CGFloat(borderWidth),
+            strongBorderWidth: CGFloat(strongBorderWidth),
             springResponse: springResponse,
             springDamping: springDamping,
+            densityScale: CGFloat(densityScale),
+            warmthDelta: (clamp(dials.warmth, min: 0, max: 100) - 50) / 50,
+            borderClarityFactor: bFactor,
+            durationFastMs: Int((60 + mFactor * 140).rounded()),
+            durationBaseMs: Int((100 + mFactor * 260).rounded()),
+            durationSlowMs: Int((160 + mFactor * 380).rounded()),
+            motionEasing: easing,
             captionSize: CGFloat(max(11, (base / sqrt(ratio)).rounded())),
             bodySize: CGFloat(base.rounded()),
             calloutSize: CGFloat((base * pow(ratio, 0.5)).rounded()),

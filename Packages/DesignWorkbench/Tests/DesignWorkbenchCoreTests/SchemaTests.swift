@@ -289,4 +289,36 @@ struct SchemaTests {
         #expect(skillMd.contains("**Layout Architecture**"))
         #expect(skillMd.contains("`dense-table`"))
     }
+
+    @Test func tokenResolverDialsAreMonotonicAndPerceptible() throws {
+        let session = try ExampleSessionFixture.audioSynthSession
+        let candidate = session.candidates[0]
+        func tokens(_ d: DialSettings) -> DtcgTokens {
+            TokenResolver.resolveDtcgTokens(project: session.project, selectedCandidate: candidate, dials: d)
+        }
+        func num(_ s: String) -> Double { Double(s.replacingOccurrences(of: "px", with: "").replacingOccurrences(of: "ms", with: "")) ?? .nan }
+        let neutral = DialSettings(density: 50, warmth: 50, borderClarity: 50, roundness: 50, motion: 50)
+        func with(_ f: (inout DialSettings) -> Void, _ v: Double, _ kp: WritableKeyPath<DialSettings, Double>) -> DtcgTokens {
+            var d = neutral; d[keyPath: kp] = v; return tokens(d)
+        }
+        let dLo = with({ _ in }, 0, \.density), dHi = with({ _ in }, 100, \.density)
+        #expect(num(dLo.spacing.panelPadding.value) > num(dHi.spacing.panelPadding.value) * 1.8)
+        let bLo = with({ _ in }, 0, \.borderClarity), bHi = with({ _ in }, 100, \.borderClarity)
+        #expect(bLo.border.width.value == "0.5px")
+        #expect(bHi.border.width.value == "2.5px")
+        #expect(bHi.border.strongWidth.value == "3px")
+        let rLo = with({ _ in }, 0, \.roundness), rHi = with({ _ in }, 100, \.roundness)
+        #expect(rLo.radius.lg.value == "0px")
+        #expect(rHi.radius.lg.value == "28px")
+        let mLo = with({ _ in }, 0, \.motion), mHi = with({ _ in }, 100, \.motion)
+        #expect(mLo.motion.durationFast.value == "60ms")
+        #expect(mHi.motion.durationSlow.value == "540ms")
+        #expect(mHi.motion.springResponse.value > mLo.motion.springResponse.value)
+        #expect(mHi.motion.springDamping.value < mLo.motion.springDamping.value)
+        let wCool = with({ _ in }, 0, \.warmth), wWarm = with({ _ in }, 100, \.warmth)
+        #expect(wCool.color.light.canvas.value != wWarm.color.light.canvas.value)
+        let (_, _, cb) = TokenResolver.hexToRgb(wCool.color.light.canvas.value)
+        let (_, _, wb) = TokenResolver.hexToRgb(wWarm.color.light.canvas.value)
+        #expect(cb > wb)
+    }
 }
