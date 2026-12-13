@@ -4,9 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PKG_DIR="$REPO_ROOT/Packages/DesignWorkbenchSwiftail"
-OUT_ROOT="/Volumes/eyedisk/build/design-workbench/swiftail-kit"
+OUT_ROOT="/Volumes/InternalFast/build/design-workbench/swiftail-kit"
 
-df -h /Volumes/eyedisk >/dev/null
+df -h /Volumes/InternalFast >/dev/null
 mkdir -p "$OUT_ROOT"
 
 build_platform() {
@@ -14,7 +14,7 @@ build_platform() {
   local destination="$2"
   local configuration="${3:-Debug}"
   local purpose="swiftail-kit-${platform}"
-  local build_dir="/Volumes/eyedisk/build/design-workbench/${purpose}"
+  local build_dir="/Volumes/InternalFast/build/design-workbench/${purpose}"
   local dest_dir="${OUT_ROOT}/${platform}"
 
   echo "==> Building DesignWorkbenchSwiftailKit for ${platform} (${destination})"
@@ -23,7 +23,7 @@ build_platform() {
   (
     cd "$PKG_DIR"
     eyebuild xcodebuild "$purpose" -- \
-      -scheme DesignWorkbenchSwiftailKit \
+      -scheme DesignWorkbenchSwiftail \
       -configuration "$configuration" \
       -destination "$destination" \
       ARCHS=arm64 \
@@ -37,7 +37,7 @@ build_platform() {
 
   # Collect per-target object files produced in Products/<Config*>/
   local obj_list
-  obj_list=$(mktemp /Volumes/eyedisk/tmp/swiftobj.XXXXXX)
+  obj_list=$(mktemp /Volumes/InternalFast/tmp/swiftobj.XXXXXX)
   find "$build_dir/DerivedData/Build/Products" \
     -maxdepth 3 -type f -name '*.o' \
     ! -name 'DesignWorkbenchSwiftail.o' \

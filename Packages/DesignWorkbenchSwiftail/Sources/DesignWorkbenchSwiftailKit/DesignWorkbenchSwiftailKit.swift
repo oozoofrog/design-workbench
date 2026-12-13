@@ -146,6 +146,50 @@ public struct StudioPairingApprovalRequest: Sendable, Identifiable {
     }
 }
 
+/// A tailnet peer on an unpaired connection, as this node's netmap reports it (`whoIs`), never as the peer claims.
+/// Endpoints are the tailnet addresses of the two ends of this connection.
+public struct StudioRemotePeerIdentity: Sendable, Equatable {
+    public var stableID: String
+    public var nodeName: String
+    public var loginName: String
+    public var remoteAddress: String
+    public var remotePort: UInt16
+    public var localAddress: String
+    public var localPort: UInt16
+    /// This node's own StableID at connect time.
+    public var localStableID: String
+
+    public init(
+        stableID: String, nodeName: String, loginName: String,
+        remoteAddress: String, remotePort: UInt16, localAddress: String, localPort: UInt16, localStableID: String
+    ) {
+        self.stableID = stableID
+        self.nodeName = nodeName
+        self.loginName = loginName
+        self.remoteAddress = remoteAddress
+        self.remotePort = remotePort
+        self.localAddress = localAddress
+        self.localPort = localPort
+        self.localStableID = localStableID
+    }
+
+    /// Builds the identity only from this node's netmap answer for the connection's remote address (`whoIs`):
+    /// nil when the address is unknown, either StableID is missing, or the "peer" is this node itself. A peer's
+    /// own claims (names, addresses in a message) never feed into it.
+    public static func fromNetmap(
+        peerStableID: String?, peerNodeName: String, peerLoginName: String, selfStableID: String?,
+        remoteAddress: String, remotePort: UInt16, localAddress: String, localPort: UInt16
+    ) -> StudioRemotePeerIdentity? {
+        guard let peerStableID, !peerStableID.isEmpty, let selfStableID, !selfStableID.isEmpty,
+              peerStableID != selfStableID else { return nil }
+        return StudioRemotePeerIdentity(
+            stableID: peerStableID, nodeName: peerNodeName, loginName: peerLoginName,
+            remoteAddress: remoteAddress, remotePort: remotePort, localAddress: localAddress, localPort: localPort,
+            localStableID: selfStableID
+        )
+    }
+}
+
 public protocol ByteStreamConnection: Sendable {
     func read(upTo maximumLength: Int) async throws -> [UInt8]?
     func write(_ bytes: [UInt8]) async throws
@@ -357,6 +401,11 @@ public actor StudioTailnetHostService {
     private var runTask: Task<Void, Never>?
     private var pendingApprovals: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var lastSnapshot = StudioTailnetSnapshot(state: .stopped)
+    private let remotePairPort: UInt16
+    private var remotePairHandler: (@Sendable (any ByteStreamConnection, StudioRemotePeerIdentity) async -> Void)?
+    private var remotePairListener: TailnetListener?
+    private var remotePairTask: Task<Void, Never>?
+    private var preApprovalResolver: (@Sendable (StudioPairingApprovalRequest) async -> Bool?)?
 
     public init(
         nodeDirectory: URL,
@@ -364,6 +413,7 @@ public actor StudioTailnetHostService {
         hostname: String,
         pairingPort: UInt16 = 4747,
         hubPort: UInt16 = 4748,
+        remotePairPort: UInt16 = 4749,
         onSnapshotChange: @escaping @Sendable (StudioTailnetSnapshot) -> Void,
         onPeersChange: @escaping @Sendable ([StudioPairedPeerInfo]) -> Void,
         onApprovalAdded: @escaping @Sendable (StudioPairingApprovalRequest) -> Void,
@@ -376,6 +426,7 @@ public actor StudioTailnetHostService {
         self.hostname = hostname
         self.pairingPort = pairingPort
         self.hubPort = hubPort
+        self.remotePairPort = remotePairPort
         self.onSnapshotChange = onSnapshotChange
         self.onPeersChange = onPeersChange
         self.onApprovalAdded = onApprovalAdded
@@ -424,6 +475,8 @@ public actor StudioTailnetHostService {
             onPeersChange(initialPeers)
             await emitSnapshot(StudioTailnetSnapshot(state: .starting))
 
+            await openRemotePairListenerIfNeeded()
+
             runTask = Task { [weak self] in
                 guard let self else { return }
                 await self.runLoop(
@@ -440,6 +493,7 @@ public actor StudioTailnetHostService {
 
     public func stop() async {
         cancelAllApprovals()
+        await closeRemotePairListener()
         let existingListener = hubListener
         hubListener = nil
         await existingListener?.close()
@@ -569,6 +623,67 @@ public actor StudioTailnetHostService {
         }
     }
 
+    /// Opens (handler set) or closes (nil) the remote-pairing port. Each accepted connection reaches the handler
+    /// only after `whoIs` names its peer; unknown addresses are aborted. The port stays closed while the node is
+    /// stopped and reopens on the next start while a handler is set.
+    public func setRemotePairHandler(
+        _ handler: (@Sendable (any ByteStreamConnection, StudioRemotePeerIdentity) async -> Void)?
+    ) async {
+        remotePairHandler = handler
+        if handler == nil {
+            await closeRemotePairListener()
+        } else {
+            await openRemotePairListenerIfNeeded()
+        }
+    }
+
+    public var isRemotePairListening: Bool { remotePairListener != nil }
+
+    /// Consulted before a pairing request is shown on the Mac. A non-nil answer decides the request without the
+    /// approval sheet; nil falls through to the owner's on-screen decision.
+    public func setPreApprovalResolver(_ resolver: (@Sendable (StudioPairingApprovalRequest) async -> Bool?)?) {
+        preApprovalResolver = resolver
+    }
+
+    private func openRemotePairListenerIfNeeded() async {
+        guard remotePairListener == nil, let handler = remotePairHandler, let node else { return }
+        let listener: TailnetListener
+        do {
+            listener = try await node.listen(port: remotePairPort)
+        } catch {
+            return
+        }
+        remotePairListener = listener
+        remotePairTask = Task {
+            await withDiscardingTaskGroup { group in
+                for await connection in listener {
+                    group.addTask {
+                        let peer = await node.whoIs(connection.remoteEndpoint.address)
+                        let selfStableID = await node.status.stableID
+                        guard let peer, let identity = StudioRemotePeerIdentity.fromNetmap(
+                            peerStableID: peer.stableID, peerNodeName: peer.computedName, peerLoginName: peer.loginName,
+                            selfStableID: selfStableID,
+                            remoteAddress: "\(connection.remoteEndpoint.address)", remotePort: connection.remoteEndpoint.port,
+                            localAddress: "\(connection.localEndpoint.address)", localPort: connection.localEndpoint.port
+                        ) else {
+                            await connection.abort()
+                            return
+                        }
+                        await handler(TailnetConnectionStreamAdapter(connection: connection), identity)
+                    }
+                }
+            }
+        }
+    }
+
+    private func closeRemotePairListener() async {
+        let listener = remotePairListener
+        remotePairListener = nil
+        await listener?.close()
+        remotePairTask?.cancel()
+        remotePairTask = nil
+    }
+
     public func respondToApproval(id: UUID, approve: Bool) {
         guard let cont = pendingApprovals.removeValue(forKey: id) else { return }
         onApprovalRemoved(id)
@@ -663,6 +778,9 @@ public actor StudioTailnetHostService {
             loginName: request.peer.loginName,
             confirmationCode: request.confirmationCode
         )
+        if let resolver = preApprovalResolver, let decided = await resolver(item) {
+            return decided
+        }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 pendingApprovals[approvalID] = continuation
@@ -870,6 +988,32 @@ public actor StudioTailnetClientService {
             }
             throw StudioClientPairingError.pairingFailed(pairingErrorMessage(error))
         }
+    }
+
+    /// Dials an unpaired Mac for remote pairing or recovery. The returned identity comes from this node's netmap.
+    public func connectUnpaired(host: String, port: UInt16) async throws -> (any ByteStreamConnection, StudioRemotePeerIdentity) {
+        if node == nil { await start(authKey: nil) }
+        guard try await waitUntilRunning(timeoutSeconds: 30), let node else {
+            throw StudioClientPairingError.nodeNotRunning("Timed out waiting for Tailscale node connection.")
+        }
+        let conn: TailnetConnection
+        do {
+            conn = try await node.connect(to: host, port: port)
+        } catch {
+            throw StudioClientPairingError.pairingFailed("Could not reach the Mac on the tailnet.")
+        }
+        let peer = await node.whoIs(conn.remoteEndpoint.address)
+        let selfStableID = await node.status.stableID
+        guard let peer, let identity = StudioRemotePeerIdentity.fromNetmap(
+            peerStableID: peer.stableID, peerNodeName: peer.computedName, peerLoginName: peer.loginName,
+            selfStableID: selfStableID,
+            remoteAddress: "\(conn.remoteEndpoint.address)", remotePort: conn.remoteEndpoint.port,
+            localAddress: "\(conn.localEndpoint.address)", localPort: conn.localEndpoint.port
+        ) else {
+            await conn.abort()
+            throw StudioClientPairingError.hostVerificationFailed
+        }
+        return (TailnetConnectionStreamAdapter(connection: conn), identity)
     }
 
     public func connect(to pairedHost: StudioPairedHostInfo, port: UInt16 = 4748) async throws -> any ByteStreamConnection {

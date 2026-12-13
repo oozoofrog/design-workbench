@@ -16,6 +16,25 @@ final class IOSPairedHubClient {
         case awaitingApproval(confirmationCode: String, host: String)
         case paired(StudioPairedHostInfo)
         case failed(String)
+        // Remote pairing approved through RemoteSudo on the owner's iPhone.
+        case confirmingRemoteRequest(host: String)
+        case awaitingTailscaleLoginForRemote(URL)
+        case remoteRequesting
+        case awaitingRemoteApproval(confirmationCode: String, macName: String, expiresAt: Date)
+        case remoteClaiming
+        // Recovery kit.
+        case confirmingRecovery(host: String)
+        case recovering
+        case recovered(StudioPairedHostInfo)
+    }
+
+    /// The request this device sent; kept in memory only. Nothing here is secret.
+    struct RemotePairSession: Equatable {
+        var link: RemotePairRequestLink
+        var requestID: String
+        var hostStableID: String
+        var macName: String
+        var expiresAt: Date
     }
 
     enum HubStreamState: Equatable {
@@ -44,6 +63,11 @@ final class IOSPairedHubClient {
     private var lifecycleTask: Task<Void, Never>?
     private var pairingBGTaskID: UIBackgroundTaskIdentifier = .invalid
     private var started = false
+    private var pendingRemoteLink: RemotePairRequestLink?
+    private(set) var remoteSession: RemotePairSession?
+    private var remoteTask: Task<Void, Never>?
+    /// The recovery code lives only here between scan/entry and confirmation, then is dropped.
+    private var pendingRecovery: RecoveryKitPayload?
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -71,6 +95,15 @@ final class IOSPairedHubClient {
     }
 
     func receivePairingInput(_ rawLink: String, requireUserConfirmation: Bool) {
+        // Both always stop at a confirmation step, whatever the caller asked for.
+        if RemotePairRequestLink.isRemotePairLink(rawLink) {
+            receiveRemotePairLink(rawLink)
+            return
+        }
+        if rawLink.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("design-workbench-recovery:") {
+            receiveRecoveryQR(rawLink)
+            return
+        }
         do {
             let preview = try StudioTailnetClientService.parseOffer(link: rawLink)
             pendingOffer = preview
@@ -129,13 +162,255 @@ final class IOSPairedHubClient {
     }
 
     func resumePendingPairingAfterLoginIfNeeded() {
-        guard case .awaitingTailscaleLogin = pairingPhase, nodeSnapshot.state.isRunning, nodeSnapshot.fqdn != nil else {
+        guard nodeSnapshot.state.isRunning, nodeSnapshot.fqdn != nil else { return }
+        if case .awaitingTailscaleLoginForRemote = pairingPhase, pendingRemoteLink != nil {
+            confirmRemoteRequest()
             return
         }
+        guard case .awaitingTailscaleLogin = pairingPhase else { return }
         confirmPendingOffer()
     }
 
+    // MARK: Remote pairing (request – consent – claim)
+
+    /// A request link never starts anything by itself (another app may own the scheme, X18): the person confirms.
+    func receiveRemotePairLink(_ raw: String) {
+        guard let link = RemotePairRequestLink(link: raw) else {
+            pairingPhase = .failed("원격 페어링 요청 링크가 올바르지 않습니다.")
+            return
+        }
+        guard remoteTask == nil else {
+            pairingPhase = .failed(RemotePairText.outcome(.busy))
+            return
+        }
+        pendingRemoteLink = link
+        pairingPhase = .confirmingRemoteRequest(host: link.host)
+    }
+
+    func confirmRemoteRequest() {
+        guard let link = pendingRemoteLink else { return }
+        guard let appKey = RemotePairAppKeyStore.loadOrCreate() else {
+            pairingPhase = .failed("이 기기의 요청 키를 만들지 못했습니다.")
+            return
+        }
+        remoteTask?.cancel()
+        pairingPhase = .remoteRequesting
+        remoteTask = Task { [weak self] in
+            guard let self else { return }
+            self.ensureClientService()
+            guard let service = self.clientService else { return }
+            let deviceName = PairingDeviceNameSanitizer.sanitize(UIDevice.current.name, fallback: "iPhone")
+            do {
+                let (connection, peer) = try await service.connectUnpaired(host: link.host, port: link.port)
+                let io = RemotePairFrameIO(connection)
+                defer { Task { await connection.close() } }
+                let outcome = try await RemotePairClientProtocol.request(
+                    io: io, peer: peer, windowID: link.windowID, appKey: appKey, deviceName: deviceName,
+                    expectedHostStableID: link.hostStableID
+                )
+                self.pendingRemoteLink = nil
+                self.remoteSession = RemotePairSession(
+                    link: link, requestID: outcome.requestID, hostStableID: outcome.hostStableID,
+                    macName: outcome.macName, expiresAt: outcome.expiresAt
+                )
+                self.pairingPhase = .awaitingRemoteApproval(
+                    confirmationCode: outcome.confirmationCode, macName: outcome.macName, expiresAt: outcome.expiresAt
+                )
+            } catch let error as StudioClientPairingError {
+                self.remoteTask = nil
+                if case .needsTailscaleLogin(let url) = error {
+                    self.pairingPhase = .awaitingTailscaleLoginForRemote(url)
+                } else {
+                    self.pendingRemoteLink = nil
+                    self.pairingPhase = .failed(error.localizedDescription)
+                }
+                return
+            } catch let error as RemotePairClientError {
+                self.remoteTask = nil
+                self.pendingRemoteLink = nil
+                self.pairingPhase = .failed(error.userMessage)
+                return
+            } catch {
+                self.remoteTask = nil
+                self.pendingRemoteLink = nil
+                self.pairingPhase = .failed(RemotePairClientError.wire("").userMessage)
+                return
+            }
+            await self.pollRemoteClaim(appKey: appKey)
+        }
+    }
+
+    /// Asks the Mac every few seconds until the request ends. Only an approved answer carries the offer, and
+    /// only to this device (same node, same app key). Then the ordinary Swiftail pairing finishes the job.
+    private func pollRemoteClaim(appKey: any RemotePairAppKey) async {
+        defer { remoteTask = nil }
+        while !Task.isCancelled, let session = remoteSession {
+            if Date() > session.expiresAt.addingTimeInterval(5) {
+                finishRemote(.failed(RemotePairText.outcome(.expired)))
+                return
+            }
+            ensureClientService()
+            guard let service = clientService else { return }
+            do {
+                let (connection, peer) = try await service.connectUnpaired(host: session.link.host, port: session.link.port)
+                let io = RemotePairFrameIO(connection)
+                let answer = try await RemotePairClientProtocol.claim(
+                    io: io, peer: peer, requestID: session.requestID, expectedHostStableID: session.hostStableID, appKey: appKey
+                )
+                await connection.close()
+                switch answer.status {
+                case .pending:
+                    break
+                case .approved:
+                    guard let link = answer.offerLink else { return }
+                    pairingPhase = .remoteClaiming
+                    await completePairing(offerLink: link, expectedHostStableID: session.hostStableID) { [weak self] host in
+                        self?.finishRemote(.paired(host))
+                    }
+                    return
+                case .paired:
+                    finishRemote(.failed("이미 처리된 요청입니다. Mac 연결 상태를 확인하세요."))
+                    return
+                default:
+                    finishRemote(.failed(RemotePairText.outcome(answer.status)))
+                    return
+                }
+            } catch let error as RemotePairClientError {
+                if case .status(let status) = error, status != .busy {
+                    finishRemote(.failed(error.userMessage))
+                    return
+                }
+            } catch {
+                // Not reachable right now (backgrounded, offline): keep the request and retry. Nothing is approved.
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// Cancels this device's request on the Mac (best effort) and forgets it.
+    func cancelRemotePairing() {
+        remoteTask?.cancel()
+        remoteTask = nil
+        pendingRemoteLink = nil
+        let session = remoteSession
+        remoteSession = nil
+        pairingPhase = .idle
+        guard let session, let appKey = RemotePairAppKeyStore.loadOrCreate() else { return }
+        Task { [weak self] in
+            guard let service = self?.clientService,
+                  let (connection, peer) = try? await service.connectUnpaired(host: session.link.host, port: session.link.port) else { return }
+            _ = try? await RemotePairClientProtocol.claim(
+                io: RemotePairFrameIO(connection), peer: peer, requestID: session.requestID,
+                expectedHostStableID: session.hostStableID, appKey: appKey, op: .cancel
+            )
+            await connection.close()
+        }
+    }
+
+    private func finishRemote(_ phase: PairingPhase) {
+        remoteSession = nil
+        pairingPhase = phase
+    }
+
+    /// Joins with an offer that arrived inside an authenticated tailnet connection, and only keeps the pairing if
+    /// the Mac is the same node this device proved its request or recovery to.
+    private func completePairing(
+        offerLink: String, expectedHostStableID: String, onSuccess: @escaping (StudioPairedHostInfo) -> Void
+    ) async {
+        ensureClientService()
+        guard let service = clientService else { return }
+        beginPairingBackgroundProtection()
+        defer { endPairingBackgroundProtection() }
+        let deviceName = PairingDeviceNameSanitizer.sanitize(UIDevice.current.name, fallback: "iPhone")
+        do {
+            let paired = try await service.pair(offerLink: offerLink, deviceName: deviceName, onAwaitingApproval: { _ in })
+            guard paired.stableID == expectedHostStableID else {
+                pairingPhase = .failed(RemotePairText.outcome(.identityMismatch))
+                return
+            }
+            savePairedHost(paired)
+            startHubEventLoop()
+            onSuccess(paired)
+        } catch {
+            pairingPhase = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    // MARK: Recovery kit
+
+    /// From the in-app camera or typed by the person. Never from a URL handed over by the system.
+    func receiveRecoveryInput(host: String, code: String) {
+        guard let normalized = RecoveryCodeFormat.normalize(code),
+              RemotePairRequestLink.isValidHost(host.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            pairingPhase = .failed("Mac 주소나 복구 코드 형식이 올바르지 않습니다.")
+            return
+        }
+        pendingRecovery = RecoveryKitPayload(host: host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), code: normalized)
+        pairingPhase = .confirmingRecovery(host: pendingRecovery!.host)
+    }
+
+    func receiveRecoveryQR(_ raw: String) {
+        guard let payload = RecoveryKitPayload(qr: raw) else {
+            pairingPhase = .failed("복구 키트의 QR이 아닙니다.")
+            return
+        }
+        pendingRecovery = payload
+        pairingPhase = .confirmingRecovery(host: payload.host)
+    }
+
+    /// Runs only after the person confirmed the destructive consequence on screen.
+    func confirmRecovery() {
+        guard let payload = pendingRecovery else { return }
+        pendingRecovery = nil
+        guard let appKey = RemotePairAppKeyStore.loadOrCreate() else {
+            pairingPhase = .failed("이 기기의 요청 키를 만들지 못했습니다.")
+            return
+        }
+        pairingPhase = .recovering
+        remoteTask?.cancel()
+        remoteTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.remoteTask = nil }
+            self.ensureClientService()
+            guard let service = self.clientService else { return }
+            let deviceName = PairingDeviceNameSanitizer.sanitize(UIDevice.current.name, fallback: "iPhone")
+            do {
+                let (connection, peer) = try await service.connectUnpaired(host: payload.host, port: RemotePairConstants.port)
+                let link: String
+                do {
+                    link = try await RemotePairClientProtocol.recover(
+                        io: RemotePairFrameIO(connection), peer: peer, code: payload.code, appKey: appKey, deviceName: deviceName,
+                        expectedHostStableID: payload.hostStableID
+                    )
+                } catch {
+                    await connection.close()
+                    throw error
+                }
+                await connection.close()
+                await self.completePairing(offerLink: link, expectedHostStableID: peer.stableID) { [weak self] host in
+                    self?.pairingPhase = .recovered(host)
+                }
+            } catch let error as RemotePairClientError {
+                self.pairingPhase = .failed(error.userMessage)
+            } catch let error as StudioClientPairingError {
+                if case .needsTailscaleLogin = error {
+                    self.pairingPhase = .failed("먼저 이 기기에서 Tailscale 계정에 로그인한 뒤 다시 복구하세요. Tailscale 로그인이 첫째 증명, 복구 코드가 둘째 증명입니다.")
+                } else {
+                    self.pairingPhase = .failed(error.localizedDescription)
+                }
+            } catch {
+                self.pairingPhase = .failed(RemotePairClientError.wire("").userMessage)
+            }
+        }
+    }
+
     func cancelPairing() {
+        if remoteSession != nil || remoteTask != nil {
+            cancelRemotePairing()
+            return
+        }
+        pendingRecovery = nil
+        pendingRemoteLink = nil
         pairingTask?.cancel()
         pairingTask = nil
         pendingOffer = nil
@@ -181,6 +456,7 @@ final class IOSPairedHubClient {
             guard pairedHost != nil else { return }
             if case .awaitingApproval = pairingPhase { return }
             if case .connecting = pairingPhase { return }
+            if remoteTask != nil { return }
             backgroundGraceTask?.cancel()
             backgroundGraceTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(15))
@@ -194,6 +470,13 @@ final class IOSPairedHubClient {
                 guard let self else { return }
                 self.ensureClientService()
                 let service = self.clientService
+                if case .awaitingTailscaleLoginForRemote = self.pairingPhase {
+                    await service?.start(authKey: nil)
+                    if let ready = try? await service?.waitUntilRunning(timeoutSeconds: 8), ready {
+                        self.resumePendingPairingAfterLoginIfNeeded()
+                    }
+                    return
+                }
                 if case .awaitingTailscaleLogin = self.pairingPhase {
                     await service?.start(authKey: nil)
                     if let ready = try? await service?.waitUntilRunning(timeoutSeconds: 8), ready {

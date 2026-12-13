@@ -18,6 +18,10 @@ final class MacStudioHub {
     private(set) var projects: [HubProjectSummary] = []
     private(set) var lastError: String?
     private(set) var oauthConfig: StoredTailscaleOAuthConfig?
+    /// Opt-in BrowserHub hand-off of this Mac's Tailscale sign-in to the owner.
+    let browserHubLogin = BrowserHubLoginHandoff()
+    /// Opt-in remote pairing approval through RemoteSudo, and recovery-kit pairing. Off by default.
+    let remotePairing: MacRemotePairingController
 
     var onProjectsChanged: (([HubProjectSummary]) -> Void)?
 
@@ -58,6 +62,7 @@ final class MacStudioHub {
         self.hostId = hostId
         self.hostname = hostname
         self.hostName = hostName
+        self.remotePairing = MacRemotePairingController(supportRoot: root)
         self.workspaceEngine = LocalWorkspaceEngine(
             supportRoot: root,
             hostId: hostId,
@@ -119,6 +124,7 @@ final class MacStudioHub {
             onOfferClosed: { [weak self] in
                 Task { @MainActor in
                     self?.openOffer = nil
+                    self?.remotePairing.offerClosed()
                 }
             },
             onHubConnection: { [weak self] conn, peer in
@@ -131,6 +137,7 @@ final class MacStudioHub {
         )
         self.hostService = service
         await service.start(authKey: nil)
+        await remotePairing.start(hub: self, service: service)
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -150,19 +157,33 @@ final class MacStudioHub {
     func stop() async {
         guard started else { return }
         started = false
+        browserHubLogin.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
         await workspaceEngine.stopAll()
+        await remotePairing.stop()
         await hostService?.stop()
         hostService = nil
         releaseHubLock()
     }
 
+    /// A pairing offer needs this Mac's own node to be running with an address, whatever a browser reported.
+    var isNodeReadyForPairing: Bool { BrowserHubLoginHandoff.isVerifiedRunning(nodeSnapshot) }
+
+    var hostIdentifier: String { hostId }
+    var hostDisplayName: String { hostName }
+
     func openKeylessOffer() async {
         guard let hostService else { return }
+        guard isNodeReadyForPairing else {
+            lastError = "Mac Tailscale 노드가 아직 연결되지 않았습니다."
+            return
+        }
         lastError = nil
+        // The person at the Mac wins over a remote request (design §8.6).
+        await remotePairing.yieldToLocalOffer()
         do {
             openOffer = try await hostService.openKeylessOffer(baseURL: StudioHubConstants.pairLinkBase, lifetimeSeconds: 600)
         } catch {
@@ -175,7 +196,12 @@ final class MacStudioHub {
             lastError = "Save Tailscale OAuth credentials first."
             return
         }
+        guard isNodeReadyForPairing else {
+            lastError = "Mac Tailscale 노드가 아직 연결되지 않았습니다."
+            return
+        }
         lastError = nil
+        await remotePairing.yieldToLocalOffer()
         do {
             openOffer = try await hostService.openOAuthOffer(
                 clientID: oauthConfig.id,
@@ -195,13 +221,27 @@ final class MacStudioHub {
     }
 
     func approvePairing(_ id: UUID, approve: Bool) async {
+        // Allow needs this Mac's Touch ID or password, so UI automation cannot press it (design §8.9).
+        if approve {
+            guard await remotePairing.authenticateOwner(reason: "새 기기 페어링을 허용하려면 인증하세요.") else {
+                lastError = "인증하지 않아 페어링을 허용하지 않았습니다. 확인 숫자를 다시 보고 허용하세요."
+                return
+            }
+        }
         await hostService?.respondToApproval(id: id, approve: approve)
         pendingApprovals.removeAll { $0.id == id }
     }
 
     func removePairedPeer(stableID: String) async {
+        guard await remotePairing.authenticateOwner(reason: "페어링된 기기를 해제하려면 인증하세요.") else {
+            lastError = "인증하지 않아 기기를 해제하지 않았습니다."
+            return
+        }
         do {
             try await hostService?.removePairedPeer(stableID: stableID)
+            if let peer = pairedPeers.first(where: { $0.stableID == stableID }) {
+                remotePairing.recordRevocation(peer)
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -267,6 +307,8 @@ final class MacStudioHub {
 
     private func handleNodeSnapshot(_ snapshot: StudioTailnetSnapshot) {
         nodeSnapshot = snapshot
+        browserHubLogin.noteSnapshot(snapshot)
+        remotePairing.nodeChanged()
         Task {
             await workspaceEngine.updateHostMeta(fqdn: snapshot.fqdn, pairedPeerCount: pairedPeers.count)
         }
@@ -274,6 +316,7 @@ final class MacStudioHub {
 
     private func handlePeersChanged(_ peers: [StudioPairedPeerInfo]) {
         pairedPeers = peers
+        remotePairing.peersChanged(peers)
         Task {
             await workspaceEngine.updateHostMeta(fqdn: nodeSnapshot.fqdn, pairedPeerCount: peers.count)
         }

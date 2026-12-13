@@ -563,6 +563,8 @@ struct StudioConnectionTarget: Sendable, Equatable, Hashable {
 
 enum StudioIncomingRoute: Equatable, Sendable {
     case pairingOffer(String)
+    /// `design-workbench://remote-pair#…`: a secretless request link. Always confirmed by the person first.
+    case remotePairRequest(String)
     case hubProject(String)
     case invalid(String)
 
@@ -571,6 +573,9 @@ enum StudioIncomingRoute: Equatable, Sendable {
         guard !trimmed.isEmpty else { return .invalid(rawInput) }
 
         let lower = trimmed.lowercased()
+        if RemotePairRequestLink.isRemotePairLink(trimmed) {
+            return RemotePairRequestLink(link: trimmed) == nil ? .invalid(rawInput) : .remotePairRequest(trimmed)
+        }
         if lower.hasPrefix("design-workbench://pair"), trimmed.contains("#") {
             return .pairingOffer(trimmed)
         }

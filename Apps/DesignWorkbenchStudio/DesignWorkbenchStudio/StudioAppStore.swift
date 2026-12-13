@@ -549,6 +549,15 @@ final class StudioAppStore {
             actionError = "iPhone 또는 iPad에서 '기기 페어링' QR을 스캔해 연결해 주세요."
             #endif
 
+        case .remotePairRequest(let link):
+            #if os(iOS)
+            iosHubClient?.receiveRemotePairLink(link)
+            showPairingSheet = true
+            #elseif os(macOS)
+            _ = link
+            actionError = "원격 페어링 요청 링크는 iPhone 또는 iPad의 Design Studio에서 여세요."
+            #endif
+
         case .hubProject(let projectId):
             if let existing = hubProjects.first(where: { $0.projectId == projectId }) {
                 switchToHubProject(existing)

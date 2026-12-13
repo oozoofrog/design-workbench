@@ -545,7 +545,7 @@ struct DesignWorkbenchStudioTests {
             projectId: "p_nightrun",
             projectName: "NightRun",
             projectSlug: "nightrun",
-            projectDir: "/Volumes/eyedisk/develop/games/NightRun",
+            projectDir: "/Users/oozoofrog/develop/games/NightRun",
             transport: .hub,
             status: .feedbackReceived,
             round: 1,

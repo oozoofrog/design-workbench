@@ -93,7 +93,7 @@ public enum KcSecretHostGate {
         if combined.contains("unknown command") || combined.contains("unknown argument")
             || combined.contains("unrecognized") || (combined.contains("help") && combined.contains("usage:")) {
             return "Installed kc-secret binary does not yet include the 'gate' subcommand. "
-                + "Build/deploy kc-secret from /Volumes/eyedisk/develop/tools/kc-secret and store "
+                + "Build/deploy kc-secret from ~/develop/froloth/FrolothRemote and store "
                 + "KC_SECRET_HOST_ADMIN_PASSWORD via `kc-secret request KC_SECRET_HOST_ADMIN_PASSWORD --gui`."
         }
         if let message = r.parsed?["message"]?.stringValue {
