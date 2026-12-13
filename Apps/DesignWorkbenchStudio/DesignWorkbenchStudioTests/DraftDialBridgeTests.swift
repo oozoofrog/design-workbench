@@ -54,10 +54,10 @@ struct DraftDialBridgeTests {
     @Test func dialsChangeOutputMonotonically() throws {
         let lo = try Self.payload(Self.script(Self.dials(10, 10, 10, 10, 10)))
         let hi = try Self.payload(Self.script(Self.dials(90, 90, 90, 90, 90)))
-        #expect(lo.densityRatio < hi.densityRatio)
+        #expect(lo.densityRatio > hi.densityRatio)
         #expect(lo.borderWidthFactor < hi.borderWidthFactor)
         #expect(lo.roundnessFactor < hi.roundnessFactor)
-        #expect(lo.durationBase > hi.durationBase)
+        #expect(lo.durationBase < hi.durationBase)
         #expect(lo.warmthFilter != hi.warmthFilter)
         let zero = try Self.payload(Self.script(Self.dials(50, 50, 50, 0, 50)))
         let full = try Self.payload(Self.script(Self.dials(50, 50, 50, 100, 50)))

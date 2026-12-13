@@ -208,7 +208,9 @@ enum DraftDialBridge {
 
     private static func px(_ v: CGFloat) -> String { num(Double(v)) + "px" }
 
-    private static func densityScale(_ density: Double) -> Double { 0.7 + density / 100 * 0.6 }
+    private static func densityScale(_ density: Double) -> Double {
+        1.40 - (min(max(density, 0), 100) / 100) * 0.75
+    }
 
     /// 0 → 0x, reference → 1x, 100 → 2x.
     private static func roundnessFactor(_ r: Double, ref: Double) -> Double {
@@ -226,19 +228,22 @@ enum DraftDialBridge {
         grayscaleWireframe: Bool
     ) -> DraftDialPayload {
         let ref = defaultDials ?? DialSettings(density: 50, warmth: 50, borderClarity: 50, roundness: 50, motion: 50)
-        let scale = densityScale(dials.density)
+        let scale = theme.map { Double($0.densityScale) } ?? densityScale(dials.density)
         let ratio = min(max(scale / densityScale(ref.density), 0.55), 1.55)
         let clarityWidth: (Double) -> Double = { 0.5 + 2.0 * min(max($0, 0), 100) / 100 }
         let borderFactor = clarityWidth(dials.borderClarity) / clarityWidth(ref.borderClarity)
         let roundFactor = roundnessFactor(dials.roundness, ref: ref.roundness)
 
         let motion = min(max(dials.motion, 0), 100)
-        let base = Int((360 - 2.4 * motion).rounded())
-        let fast = Int((Double(base) * 0.5).rounded())
-        let slow = Int((Double(base) * 1.6).rounded())
-        let easing: String = motion < 34 ? "cubic-bezier(0.4, 0, 0.2, 1)"
-            : motion < 67 ? "cubic-bezier(0.34, 1.2, 0.64, 1)"
-            : "cubic-bezier(0.34, 1.56, 0.64, 1)"
+        let mFactor = motion / 100
+        let fast = theme?.durationFastMs ?? Int((60 + mFactor * 140).rounded())
+        let base = theme?.durationBaseMs ?? Int((100 + mFactor * 260).rounded())
+        let slow = theme?.durationSlowMs ?? Int((160 + mFactor * 380).rounded())
+        let easing: String = theme?.motionEasing ?? (
+            mFactor < 0.35 ? "cubic-bezier(0.2, 0, 0, 1)"
+            : mFactor < 0.7 ? "cubic-bezier(0.22, 1, 0.36, 1)"
+            : "cubic-bezier(0.34, 1.35, 0.64, 1)"
+        )
 
         let wd = dials.warmth - ref.warmth
         var warmthFilter = ""
@@ -465,10 +470,10 @@ enum DraftDialBridge {
         if (!bar) {
           bar = d.createElement('div'); bar.id = 'dw-motion-preview-bar';
           bar.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:3px;pointer-events:none;' +
-            'z-index:2147483647;transform-origin:left center;opacity:0;background:' +
-            (P.cssVars['--dw-color-accent'] || '#0A84FF');
+            'z-index:2147483647;transform-origin:left center;opacity:0;';
           d.body.appendChild(bar);
         }
+        bar.style.background = P.cssVars['--dw-color-accent'] || '#0A84FF';
         var sx = Math.max(0.04, m / 100);
         bar.animate(
           [{ transform: 'scaleX(0)', opacity: 1, offset: 0 },

@@ -279,9 +279,7 @@ struct InspectorPanelView: View {
     // MARK: - Live dial readouts
 
     private var liveTheme: ResolvedStudioTheme? {
-        guard let candidate = store.selectedCandidate else { return nil }
-        return StudioTokenMath.resolveTheme(
-            candidate: candidate, dials: store.dials, isDark: colorScheme == .dark, isHighContrast: false)
+        store.resolvedTheme(systemColorScheme: colorScheme)
     }
 
     private func pt(_ value: CGFloat) -> String {
