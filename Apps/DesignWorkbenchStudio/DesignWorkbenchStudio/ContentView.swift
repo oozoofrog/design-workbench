@@ -112,7 +112,12 @@ struct ContentView: View {
                                 token: store.activeTarget?.token,
                                 reloadNonce: store.draftReloadNonce,
                                 schemeLoader: store.activeDraftSchemeLoader,
-                                grayscaleWireframe: store.previewGrayscaleWireframe
+                                grayscaleWireframe: store.previewGrayscaleWireframe,
+                                theme: activeTheme,
+                                dials: store.dials,
+                                defaultDials: store.selectedCandidate?.defaultDials,
+                                isDark: effectiveIsDark,
+                                isHighContrast: store.previewHighContrast
                             )
                             Divider()
                             DecisionActionBarView(store: store, layout: .compactBar)
