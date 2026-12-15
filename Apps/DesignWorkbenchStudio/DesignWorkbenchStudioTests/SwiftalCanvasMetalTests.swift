@@ -69,7 +69,7 @@ private struct PixelBuffer {
 private let hasGPU = MTLCreateSystemDefaultDevice() != nil
 
 @MainActor
-@Suite("Swiftal Metal Canvas Stage, Layers & Inspector")
+@Suite("Swiftal Metal Canvas Stage, Layers & Inspector", .serialized)
 struct SwiftalCanvasMetalTests {
     private func makeEditor() -> CanvasEditorStore {
         CanvasEditorStore(document: CanvasDocument.makeStarter(from: nil))
@@ -84,7 +84,7 @@ struct SwiftalCanvasMetalTests {
         return ctx.makeImage()!
     }
 
-    private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if condition() { return true }

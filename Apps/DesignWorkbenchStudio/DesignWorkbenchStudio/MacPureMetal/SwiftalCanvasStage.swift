@@ -1168,6 +1168,11 @@ final class SwiftalCanvasStageViewController: NSViewController {
         return false
     }
 
+    private static let rasterQueue = DispatchQueue(
+        label: "dev.oozoofrog.DesignWorkbenchStudio.canvasRaster",
+        qos: .userInitiated
+    )
+
     private func scheduleRasterIfNeeded() {
         guard hostView != nil, !viewportGestureActive else { return }
         let request = makeRasterRequest()
@@ -1179,9 +1184,13 @@ final class SwiftalCanvasStageViewController: NSViewController {
         rasterInFlight = true
         lastRasterRequest = request
         lastRasterPlan = CanvasTileRasterizer.plan(for: request)
-        Task.detached(priority: .userInitiated) { [weak self] in
+        // Synchronous CoreGraphics rasterization runs on a dedicated GCD queue rather than the
+        // Swift Concurrency cooperative thread pool so heavy draws never starve async tasks.
+        Self.rasterQueue.async { [weak self] in
             let tile = CanvasTileRasterizer.rasterize(request)
-            await self?.finishRaster(tile)
+            Task { @MainActor [weak self] in
+                self?.finishRaster(tile)
+            }
         }
     }
 
