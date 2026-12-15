@@ -12,8 +12,12 @@
   },
   "packages": [
     {
-      "kind": "local",
-      "path": "/Users/oozoofrog/develop/tools/Swiftal",
+      "kind": "remote",
+      "repository": "https://github.com/oozoofrog/Swiftal",
+      "version": {
+        "version-range-min": "0.7.0",
+        "version-range-max": "1.0.0",
+      },
     },
   ],
   "files": [
