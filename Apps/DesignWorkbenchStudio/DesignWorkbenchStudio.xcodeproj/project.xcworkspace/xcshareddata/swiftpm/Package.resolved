@@ -1,0 +1,15 @@
+{
+  "originHash" : "03f34432c2e43fdd1a078bef28a7383bd303fd5556c4348a39bd3dfeb7450f3e",
+  "pins" : [
+    {
+      "identity" : "swiftal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/oozoofrog/Swiftal",
+      "state" : {
+        "revision" : "f6b334fcd6395d512d1da56f91836dc6ed008211",
+        "version" : "0.7.0"
+      }
+    }
+  ],
+  "version" : 3
+}
