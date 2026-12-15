@@ -312,9 +312,10 @@ struct SwiftalDraftTopBarView: SwiftalView {
     }
 }
 
-/// Bottom decision bar (56 pt): active candidate, review status, memo field and the four decision buttons.
+/// Bottom decision bar (84 pt, 2 compact rows): active candidate + status + memo on row 1,
+/// and the four decision buttons always visible on row 2 even at narrow center-pane widths.
 struct SwiftalDraftDecisionBarView: SwiftalView {
-    static let height: Float = 56
+    static let height: Float = 84
     static let memoFieldID = "draft.memo"
     static let memoPlaceholder = "수정·반려·보류 메모 입력..."
 
@@ -339,41 +340,46 @@ struct SwiftalDraftDecisionBarView: SwiftalView {
         let activeIndex = bar.candidates.firstIndex { $0.id == bar.selectedCandidateId } ?? (bar.candidates.isEmpty ? nil : 0)
         return VStack(spacing: 0) {
             DBPDivider(color: palette.border)
-            HStack(alignment: .center, spacing: 8) {
-                if let activeIndex {
-                    let candidate = bar.candidates[activeIndex]
-                    HStack(spacing: 6) {
-                        Circle(fill: dbpColor(hex: candidate.palette.light.accent, fallback: palette.accent))
-                            .frame(width: 8, height: 8)
-                        Text("\(dbpCandidateLetter(activeIndex)) · \(candidate.name)", lineLimit: 1)
-                            .font(FontSpec(size: 12, weight: .semibold))
-                            .foregroundColor(palette.text)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    if let activeIndex {
+                        let candidate = bar.candidates[activeIndex]
+                        HStack(spacing: 6) {
+                            Circle(fill: dbpColor(hex: candidate.palette.light.accent, fallback: palette.accent))
+                                .frame(width: 8, height: 8)
+                            Text("\(dbpCandidateLetter(activeIndex)) · \(candidate.name)", lineLimit: 1)
+                                .font(FontSpec(size: 12, weight: .semibold))
+                                .foregroundColor(palette.text)
+                        }
+                        .padding(horizontal: 8, vertical: 4)
+                        .background(palette.raised, cornerRadius: 11)
                     }
-                    .padding(horizontal: 8, vertical: 4)
-                    .background(palette.raised, cornerRadius: 11)
+                    if let status = bar.reviewStatus {
+                        DBPBadge(title: bar.decisionStatusLabel, tint: palette.tint(for: status))
+                    }
+                    TextField(
+                        id: Self.memoFieldID,
+                        text: bar.reviewerNoteDraft,
+                        placeholder: Self.memoPlaceholder,
+                        font: FontSpec(size: 12),
+                        textColor: palette.text,
+                        placeholderColor: palette.muted,
+                        backgroundColor: palette.surface,
+                        borderColor: palette.border,
+                        cornerRadius: 6,
+                        onChange: actions.memoChanged
+                    )
+                    .frame(minWidth: 100, maxWidth: .infinity)
                 }
-                if let status = bar.reviewStatus {
-                    DBPBadge(title: bar.decisionStatusLabel, tint: palette.tint(for: status))
+                HStack(alignment: .center, spacing: 8) {
+                    Spacer()
+                    DBPButton("보류", enabled: enabled, palette: palette, identifier: "draft.hold", action: actions.hold)
+                    DBPButton("반려", kind: .destructive, enabled: enabled, palette: palette,
+                              identifier: "draft.reject", action: actions.reject)
+                    DBPButton("수정 요청", enabled: enabled, palette: palette, identifier: "draft.revise", action: actions.revise)
+                    DBPButton("승인 · 확정", kind: .primary, enabled: enabled, palette: palette,
+                              identifier: "draft.approve", action: actions.approve)
                 }
-                TextField(
-                    id: Self.memoFieldID,
-                    text: bar.reviewerNoteDraft,
-                    placeholder: Self.memoPlaceholder,
-                    font: FontSpec(size: 12),
-                    textColor: palette.text,
-                    placeholderColor: palette.muted,
-                    backgroundColor: palette.surface,
-                    borderColor: palette.border,
-                    cornerRadius: 6,
-                    onChange: actions.memoChanged
-                )
-                .frame(minWidth: 140, maxWidth: .infinity)
-                DBPButton("보류", enabled: enabled, palette: palette, identifier: "draft.hold", action: actions.hold)
-                DBPButton("반려", kind: .destructive, enabled: enabled, palette: palette,
-                          identifier: "draft.reject", action: actions.reject)
-                DBPButton("수정 요청", enabled: enabled, palette: palette, identifier: "draft.revise", action: actions.revise)
-                DBPButton("승인 · 확정", kind: .primary, enabled: enabled, palette: palette,
-                          identifier: "draft.approve", action: actions.approve)
             }
             .padding(horizontal: 12, vertical: 8)
             .frame(maxHeight: .infinity)
