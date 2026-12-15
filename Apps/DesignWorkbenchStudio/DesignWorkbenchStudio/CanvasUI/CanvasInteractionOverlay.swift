@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 struct CanvasInteractionOverlay: View {
@@ -294,3 +295,4 @@ struct CanvasInteractionOverlay: View {
         }
     }
 }
+#endif

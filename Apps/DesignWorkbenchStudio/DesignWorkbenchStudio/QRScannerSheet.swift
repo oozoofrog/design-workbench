@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 #if os(iOS)
@@ -177,4 +178,5 @@ struct QRScannerSheet: View {
         .frame(width: 340)
     }
 }
+#endif
 #endif

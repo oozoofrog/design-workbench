@@ -1,8 +1,12 @@
 import CoreGraphics
 import Foundation
 import Observation
-import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import SwiftUI
+#endif
 
 extension UTType {
     static let dwCanvas = UTType(exportedAs: "dev.oozoofrog.design-workbench.canvas")
@@ -72,6 +76,7 @@ enum CanvasTool: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+#if os(iOS)
 struct CanvasFileDocument: FileDocument {
     static var readableContentTypes: [UTType] {
         [.dwCanvas, .json, .svg, .png, .pdf, .swiftSource, .plainText]
@@ -90,6 +95,7 @@ struct CanvasFileDocument: FileDocument {
         FileWrapper(regularFileWithContents: data)
     }
 }
+#endif
 
 @MainActor
 @Observable

@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 struct NativeSpecimenView: View {
@@ -991,3 +992,4 @@ private extension ResolvedStudioTheme {
     /// Tonal-flat borders fade in smoothly with Border Clarity (0.15 → 0.95).
     var tonalBorderOpacity: Double { 0.15 + borderClarityFactor * 0.80 }
 }
+#endif

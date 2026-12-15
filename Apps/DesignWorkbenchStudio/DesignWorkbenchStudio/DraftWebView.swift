@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import WebKit
 
 /// Custom scheme handler isolating prototype HTML inside `dw-draft://<projectId>/drafts/...`
@@ -490,6 +490,9 @@ enum DraftDialBridge {
     """#
 }
 
+#if os(iOS)
+import SwiftUI
+
 struct DraftWebView: View {
     let draftURL: URL
     let token: String?
@@ -641,42 +644,6 @@ private final class DraftWebCoordinator: NSObject, WKNavigationDelegate {
     }
 }
 
-#if os(macOS)
-private struct DraftWebRepresentable: NSViewRepresentable {
-    let url: URL
-    let token: String?
-    let reloadNonce: Int
-    let schemeLoader: DraftSchemeHandler.Loader?
-    let payload: DraftDialPayload
-    @Binding var isLoading: Bool
-    @Binding var pageTitle: String
-    @Binding var loadError: String?
-
-    func makeCoordinator() -> DraftWebCoordinator {
-        DraftWebCoordinator(isLoading: $isLoading, pageTitle: $pageTitle, loadError: $loadError)
-    }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: StudioHubConstants.draftScheme)
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.loadIfNeeded(
-            in: webView, url: url, token: token, reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader, payload: payload
-        )
-        return webView
-    }
-
-    func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(
-            in: webView, url: url, token: token, reloadNonce: reloadNonce,
-            schemeLoader: schemeLoader, payload: payload
-        )
-    }
-}
-#else
 private struct DraftWebRepresentable: UIViewRepresentable {
     let url: URL
     let token: String?

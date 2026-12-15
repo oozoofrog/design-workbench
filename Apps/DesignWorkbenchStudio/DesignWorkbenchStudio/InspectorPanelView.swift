@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 struct InspectorPanelView: View {
@@ -489,3 +490,4 @@ struct DecisionActionBarView: View {
         }
     }
 }
+#endif

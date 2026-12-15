@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 #if os(macOS)
@@ -285,4 +286,5 @@ struct IOSCanvasPinchZoomModifier: ViewModifier {
         )
     }
 }
+#endif
 #endif

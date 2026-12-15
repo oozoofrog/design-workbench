@@ -43,6 +43,19 @@ enum QRCodeImageGenerator {
     }
 }
 
+/// Human-readable remote pairing request states (moved from the deleted SwiftUI `MacRemotePairingSections`).
+enum SwiftalPairingText {
+    static func stateText(_ state: String) -> String {
+        switch state {
+        case "awaiting_consent": "RemoteSudo 승인 대기"
+        case "approved": "승인됨 · 기기 수령 대기"
+        case "claimed": "기기가 수령함 · 페어링 중"
+        case "paired": "페어링 완료"
+        default: RemotePairStatus(rawValue: state).map(RemotePairText.outcome) ?? state
+        }
+    }
+}
+
 // MARK: - State & actions
 
 struct SwiftalPairingExtras: Sendable, Equatable {
@@ -506,7 +519,7 @@ struct SwiftalPairingRemoteSection: SwiftalView {
                     .font(FontSpec(size: 13, weight: .medium))
                     .foregroundColor(palette.text)
                 Spacer()
-                DBPCaption(text: MacRemotePairingSections.stateText(request.state), palette: palette)
+                DBPCaption(text: SwiftalPairingText.stateText(request.state), palette: palette)
             }
             DBPCaption(text: "\(request.nodeName) · \(request.loginName)", palette: palette)
             if ["awaiting_consent", "approved", "claimed"].contains(request.state) {

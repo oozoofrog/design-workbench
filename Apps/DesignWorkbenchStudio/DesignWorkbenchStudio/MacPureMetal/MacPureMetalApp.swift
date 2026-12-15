@@ -121,11 +121,10 @@ final class MacStudioAppDelegate: NSObject, NSApplicationDelegate {
 
         MacMainMenuBuilder.install(actions: actions)
 
+        // The window wires all six bridge callbacks (shell, inspector, specimen, draft bar, pairing, canvas chrome)
+        // to its pure-Metal panes before observation starts, so `start()`'s initial emit seeds every pane.
         let windowController = StudioWindowController(store: store, bridge: bridge, actions: actions)
         self.windowController = windowController
-        bridge.onShellChange = { [weak windowController] shell in
-            windowController?.apply(shell)
-        }
         bridge.start()
 
         let statusBar = MacStatusBarController(store: store, actions: actions)

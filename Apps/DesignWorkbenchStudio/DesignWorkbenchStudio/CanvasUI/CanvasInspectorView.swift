@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -824,3 +825,4 @@ struct CanvasInspectorView: View {
         }
     }
 }
+#endif

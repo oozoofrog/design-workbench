@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 // SwiftUI-only adapters for the framework-neutral domain layer.
@@ -42,3 +43,4 @@ extension StudioLifecyclePhase {
         }
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 struct LayersSidebarView: View {
@@ -243,3 +244,4 @@ struct LayersSidebarView: View {
         )
     }
 }
+#endif

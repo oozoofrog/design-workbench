@@ -13,6 +13,8 @@ final class MacStudioActions: NSObject, NSMenuItemValidation {
     var centerStageSize: () -> CGSize = { .zero }
     /// Terminates the app (the delegate performs the async hub shutdown first).
     var requestQuit: () -> Void = { NSApp.terminate(nil) }
+    /// Runs the pure-AppKit export flow (set by the main window so it can supply the live theme).
+    var presentExport: (() -> Void)?
 
     private var editor: CanvasEditorStore { store.canvasEditor }
 
@@ -82,7 +84,11 @@ final class MacStudioActions: NSObject, NSMenuItemValidation {
     }
 
     @objc func exportCanvas(_ sender: Any?) {
-        editor.showExportSheet = true
+        if let presentExport {
+            presentExport()
+        } else {
+            SwiftalCanvasExportFlow.present(editor: editor, theme: editor.currentTheme)
+        }
     }
 
     // MARK: Edit

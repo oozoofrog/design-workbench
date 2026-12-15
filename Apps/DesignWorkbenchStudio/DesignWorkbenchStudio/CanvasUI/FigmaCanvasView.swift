@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -445,3 +446,4 @@ private struct CanvasRulersOverlay: View {
         .frame(width: viewportSize.width, height: viewportSize.height)
     }
 }
+#endif

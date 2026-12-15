@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -429,3 +430,4 @@ struct CanvasExportSheet: View {
         #endif
     }
 }
+#endif

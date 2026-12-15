@@ -1,3 +1,4 @@
+#if os(iOS)
 import DesignWorkbenchSwiftailKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -95,15 +96,9 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $store.showPairingSheet) {
-            #if os(macOS)
-            if let hub = store.macHub {
-                MacPairingSheet(hub: hub)
-            }
-            #elseif os(iOS)
             if let client = store.iosHubClient {
                 IOSPairingSheet(client: client)
             }
-            #endif
         }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { scanned in
@@ -763,3 +758,4 @@ private struct EmbeddedInspector<InspectorContent: View>: ViewModifier {
         }
     }
 }
+#endif

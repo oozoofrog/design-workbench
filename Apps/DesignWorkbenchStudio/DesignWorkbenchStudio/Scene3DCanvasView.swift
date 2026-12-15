@@ -1,3 +1,4 @@
+#if os(iOS)
 import SceneKit
 import SwiftUI
 
@@ -269,4 +270,5 @@ private struct SceneKitCanvasRepresentable: UIViewRepresentable {
         }
     }
 }
+#endif
 #endif

@@ -1,9 +1,12 @@
 #if os(macOS)
 import AppKit
+import Observation
 
 /// Main window: native toolbar + `NSSplitViewController` (Sidebar | Center Stage | Inspector).
-/// Pane contents come from `MacStranglerPanes` (temporary SwiftUI hosts); the chrome here is pure AppKit and is
-/// driven by `StudioShellSnapshot`s from `StudioViewStateBridge`.
+///
+/// Every pane is a pure-Metal Swiftal (or plain AppKit) controller hosted in a `StudioPaneContainerViewController`
+/// that swaps its single child as the shell changes. The window owns all six `StudioViewStateBridge` callbacks and
+/// fans each snapshot out to the panes that render it.
 @MainActor
 final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate, NSMenuDelegate {
     private enum Item {
@@ -32,14 +35,45 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
     private var inspectorToolbarItem: NSToolbarItem?
     private var lastShell: StudioShellSnapshot?
 
+    // MARK: Pane containers
+
+    enum SidebarContent: Equatable { case layers, projects }
+    enum CenterContent: Equatable { case projectBrowser, canvas, specimen, draft, scene3D }
+    enum InspectorContent: Equatable { case canvas, stage, empty }
+
+    let sidebarContainer = StudioPaneContainerViewController(identifier: "studio.sidebar")
+    let centerContainer = StudioPaneContainerViewController(identifier: "studio.centerStage")
+    let inspectorContainer = StudioPaneContainerViewController(identifier: "studio.inspector")
+
+    private(set) var sidebarContent: SidebarContent?
+    private(set) var centerContent: CenterContent?
+    private(set) var inspectorContent: InspectorContent?
+
+    // Pane controllers are created on first use and kept, so switching back preserves their state.
+    private(set) var projectSidebarVC: SwiftalProjectSidebarViewController?
+    private(set) var layersSidebarVC: SwiftalLayersSidebarViewController?
+    private(set) var projectBrowserVC: SwiftalProjectBrowserViewController?
+    private(set) var canvasStageVC: SwiftalCanvasStageViewController?
+    private(set) var specimenVC: SwiftalSpecimenViewController?
+    private(set) var draftStageVC: SwiftalDraftStageViewController?
+    private(set) var scene3DVC: Scene3DMetalViewController?
+    private(set) var canvasInspectorVC: SwiftalCanvasInspectorViewController?
+    /// Inspector for the Specimen / Draft / 3D stages.
+    private(set) var stageInspectorVC: SwiftalInspectorViewController?
+    /// Separate instance for the Canvas inspector's `Tokens` tab, so no controller ever has two parents.
+    private(set) var tokensInspectorVC: SwiftalInspectorViewController?
+    private(set) var pairingSheet: SwiftalPairingSheetController?
+    private lazy var emptyInspectorVC = StudioPlaceholderViewController(message: "")
+    private var storeObservationGeneration = 0
+
     init(store: StudioAppStore, bridge: StudioViewStateBridge, actions: MacStudioActions) {
         self.store = store
         self.bridge = bridge
         self.actions = actions
 
-        let sidebarVC = MacStranglerPanes.makeSidebar(store: store)
-        let centerVC = MacStranglerPanes.makeCenterStage(store: store)
-        let inspectorVC = MacStranglerPanes.makeInspector(store: store)
+        let sidebarVC = sidebarContainer
+        let centerVC = centerContainer
+        let inspectorVC = inspectorContainer
 
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
         sidebarItem.minimumThickness = 200
@@ -80,9 +114,12 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
         splitController.onDividerChange = { [weak self] in self?.syncVisibilityToStore() }
         actions.centerStageSize = { [weak self] in
-            self?.centerItem.viewController.view.bounds.size ?? .zero
+            self?.centerContainer.view.bounds.size ?? .zero
         }
+        actions.presentExport = { [weak self] in self?.presentExport() }
+        connectBridge()
         apply(bridge.shell)
+        observeStoreExtras()
     }
 
     @available(*, unavailable)
@@ -118,6 +155,286 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         let showChrome = !shell.isProjectBrowser
         setCollapsed(sidebarItem, !(showChrome && shell.isLayersSidebarVisible))
         setCollapsed(inspectorItem, !(showChrome && shell.isInspectorVisible))
+
+        swapPanes(for: shell)
+        projectSidebarVC?.update(shell)
+        projectBrowserVC?.update(shell)
+        refreshStages()
+    }
+
+    // MARK: Pane routing
+
+    static func sidebarContent(for shell: StudioShellSnapshot) -> SidebarContent {
+        isCanvasActive(shell) ? .layers : .projects
+    }
+
+    static func centerContent(for shell: StudioShellSnapshot) -> CenterContent {
+        if shell.isProjectBrowser { return .projectBrowser }
+        if shell.stage == .draw || shell.isStandaloneCanvas { return .canvas }
+        switch shell.stage {
+        case .specimen: return .specimen
+        case .draft: return .draft
+        case .scene3D: return .scene3D
+        case .draw: return .canvas
+        }
+    }
+
+    static func inspectorContent(for shell: StudioShellSnapshot) -> InspectorContent {
+        if isCanvasActive(shell) { return .canvas }
+        return shell.hasSession ? .stage : .empty
+    }
+
+    private static func isCanvasActive(_ shell: StudioShellSnapshot) -> Bool {
+        (shell.hasSession && shell.stage == .draw) || shell.isStandaloneCanvas
+    }
+
+    private func swapPanes(for shell: StudioShellSnapshot) {
+        let sidebar = Self.sidebarContent(for: shell)
+        if sidebar != sidebarContent {
+            sidebarContent = sidebar
+            switch sidebar {
+            case .layers: sidebarContainer.show(makeLayersSidebar())
+            case .projects: sidebarContainer.show(makeProjectSidebar())
+            }
+        }
+
+        let center = Self.centerContent(for: shell)
+        if center != centerContent {
+            centerContent = center
+            switch center {
+            case .projectBrowser: centerContainer.show(makeProjectBrowser())
+            case .canvas: centerContainer.show(makeCanvasStage())
+            case .specimen: centerContainer.show(makeSpecimen())
+            case .draft: centerContainer.show(makeDraftStage())
+            case .scene3D: centerContainer.show(makeScene3D())
+            }
+        }
+
+        let inspector = Self.inspectorContent(for: shell)
+        if inspector != inspectorContent {
+            inspectorContent = inspector
+            switch inspector {
+            case .canvas: inspectorContainer.show(makeCanvasInspector())
+            case .stage: inspectorContainer.show(makeStageInspector())
+            case .empty: inspectorContainer.show(emptyInspectorVC)
+            }
+        }
+    }
+
+    // MARK: Pane factories (each seeds the new pane with the bridge's current snapshots)
+
+    private func makeProjectSidebar() -> SwiftalProjectSidebarViewController {
+        if let projectSidebarVC { return projectSidebarVC }
+        let controller = SwiftalProjectSidebarViewController(store: store, bridge: bridge)
+        controller.update(bridge.shell)
+        projectSidebarVC = controller
+        return controller
+    }
+
+    private func makeLayersSidebar() -> SwiftalLayersSidebarViewController {
+        if let layersSidebarVC { return layersSidebarVC }
+        let controller = SwiftalLayersSidebarViewController(store: store, bridge: bridge)
+        layersSidebarVC = controller
+        return controller
+    }
+
+    private func makeProjectBrowser() -> SwiftalProjectBrowserViewController {
+        if let projectBrowserVC { return projectBrowserVC }
+        let controller = SwiftalProjectBrowserViewController(store: store, bridge: bridge)
+        controller.update(bridge.shell)
+        projectBrowserVC = controller
+        return controller
+    }
+
+    private func makeCanvasStage() -> SwiftalCanvasStageViewController {
+        if let canvasStageVC { return canvasStageVC }
+        let controller = SwiftalCanvasStageViewController(store: store, bridge: bridge)
+        canvasStageVC = controller
+        return controller
+    }
+
+    private func makeSpecimen() -> SwiftalSpecimenViewController {
+        if let specimenVC { return specimenVC }
+        let controller = SwiftalSpecimenViewController(store: store, bridge: bridge)
+        controller.update(bridge.specimen)
+        specimenVC = controller
+        return controller
+    }
+
+    private func makeDraftStage() -> SwiftalDraftStageViewController {
+        if let draftStageVC { return draftStageVC }
+        let controller = SwiftalDraftStageViewController(store: store, bridge: bridge)
+        draftStageVC = controller
+        return controller
+    }
+
+    private func makeScene3D() -> Scene3DMetalViewController {
+        if let scene3DVC { return scene3DVC }
+        let controller = Scene3DMetalViewController()
+        scene3DVC = controller
+        return controller
+    }
+
+    private func makeCanvasInspector() -> SwiftalCanvasInspectorViewController {
+        if let canvasInspectorVC { return canvasInspectorVC }
+        let controller = SwiftalCanvasInspectorViewController(
+            store: store,
+            bridge: bridge,
+            tokensContentProvider: { [weak self] in
+                self?.makeTokensInspector() ?? StudioPlaceholderViewController(message: "")
+            }
+        )
+        controller.update(bridge.canvasChrome)
+        canvasInspectorVC = controller
+        return controller
+    }
+
+    private func makeStageInspector() -> SwiftalInspectorViewController {
+        if let stageInspectorVC { return stageInspectorVC }
+        let controller = makeInspectorPane()
+        stageInspectorVC = controller
+        return controller
+    }
+
+    private func makeTokensInspector() -> SwiftalInspectorViewController {
+        if let tokensInspectorVC { return tokensInspectorVC }
+        let controller = makeInspectorPane()
+        tokensInspectorVC = controller
+        return controller
+    }
+
+    private func makeInspectorPane() -> SwiftalInspectorViewController {
+        let controller = SwiftalInspectorViewController(store: store, bridge: bridge)
+        controller.onDialsPreview = { [weak self] dials in self?.previewDials(dials) }
+        controller.update(bridge.inspector)
+        return controller
+    }
+
+    // MARK: Bridge fan-out
+
+    /// Owns all six bridge callbacks. Panes never subscribe to the bridge themselves (it has one slot per channel).
+    private func connectBridge() {
+        bridge.onShellChange = { [weak self] shell in self?.apply(shell) }
+        bridge.onInspectorChange = { [weak self] snapshot in
+            guard let self else { return }
+            stageInspectorVC?.update(snapshot)
+            tokensInspectorVC?.update(snapshot)
+            refreshStages()
+        }
+        bridge.onSpecimenChange = { [weak self] snapshot in self?.specimenVC?.update(snapshot) }
+        bridge.onDraftBarChange = { [weak self] _ in self?.refreshDraftStage() }
+        bridge.onPairingChange = { [weak self] snapshot in self?.pairingSheet?.update(snapshot) }
+        bridge.onCanvasChromeChange = { [weak self] chrome in
+            guard let self else { return }
+            layersSidebarVC?.update(chrome)
+            canvasInspectorVC?.update(chrome)
+            refreshCanvasStage()
+        }
+    }
+
+    /// Zero-lag dial feedback: the inspector has already committed `store.dials`, so every stage re-renders now
+    /// instead of waiting for the bridge's next observation hop.
+    private func previewDials(_ dials: DialSettings) {
+        specimenVC?.previewDials(dials)
+        refreshStages()
+    }
+
+    // MARK: Stage refresh
+
+    /// Theme for the live store state (same resolution as the bridge snapshots).
+    private var liveTheme: ResolvedStudioTheme? {
+        store.resolvedTheme(isSystemDark: bridge.isSystemDark)
+    }
+
+    private var effectiveIsDark: Bool {
+        switch store.previewAppearance {
+        case .system: bridge.isSystemDark
+        case .light: false
+        case .dark: true
+        }
+    }
+
+    private func refreshStages() {
+        refreshCanvasStage()
+        refreshDraftStage()
+        refreshScene3D()
+    }
+
+    private func refreshCanvasStage() {
+        guard centerContent == .canvas, let canvasStageVC else { return }
+        canvasStageVC.update(chrome: bridge.canvasChrome, theme: liveTheme, grayscale: store.previewGrayscaleWireframe)
+    }
+
+    private func refreshDraftStage() {
+        guard centerContent == .draft, let draftStageVC else { return }
+        draftStageVC.update(
+            bar: bridge.draftBar,
+            theme: liveTheme,
+            dials: store.dials,
+            defaultDials: store.selectedCandidate?.defaultDials,
+            isDark: effectiveIsDark,
+            isHighContrast: store.previewHighContrast,
+            grayscale: store.previewGrayscaleWireframe,
+            draftURL: store.activeDraft.flatMap { store.draftURL(for: $0) },
+            loader: store.activeDraftSchemeLoader,
+            token: store.activeTarget?.token,
+            reloadNonce: store.draftReloadNonce
+        )
+    }
+
+    private func refreshScene3D() {
+        guard centerContent == .scene3D, let scene3DVC else { return }
+        scene3DVC.update(theme: liveTheme, dials: store.dials3D, grayscale: store.previewGrayscaleWireframe)
+    }
+
+    /// Store state no bridge snapshot carries: sheet requests and the draft page's load inputs.
+    private func observeStoreExtras() {
+        storeObservationGeneration &+= 1
+        let token = storeObservationGeneration
+        withObservationTracking {
+            _ = store.showPairingSheet
+            _ = store.canvasEditor.showExportSheet
+            _ = store.draftReloadNonce
+            _ = store.activeDraftSchemeLoader
+            _ = store.activeTarget
+            _ = store.previewAppearance
+            _ = store.previewHighContrast
+            _ = store.dials3D
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, token == self.storeObservationGeneration else { return }
+                self.handleStoreExtras()
+                self.observeStoreExtras()
+            }
+        }
+    }
+
+    private func handleStoreExtras() {
+        if store.showPairingSheet { presentPairingSheet() }
+        if store.canvasEditor.showExportSheet {
+            store.canvasEditor.showExportSheet = false
+            presentExport()
+        }
+        refreshDraftStage()
+        refreshScene3D()
+    }
+
+    // MARK: Sheets
+
+    /// Presents the pure-Metal pairing sheet on the main window (no-op while it is already up).
+    func presentPairingSheet() {
+        guard let window else { return }
+        if !window.isVisible { showWindow(nil) }
+        let sheet = pairingSheet ?? SwiftalPairingSheetController(store: store, bridge: bridge)
+        pairingSheet = sheet
+        sheet.update(bridge.pairing)
+        sheet.present(on: window)
+    }
+
+    /// `⌘E`: native `NSAlert` format picker → `NSSavePanel` → `CanvasExporters`.
+    func presentExport() {
+        let editor = store.canvasEditor
+        SwiftalCanvasExportFlow.present(editor: editor, theme: editor.currentTheme ?? liveTheme)
     }
 
     private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool) {
