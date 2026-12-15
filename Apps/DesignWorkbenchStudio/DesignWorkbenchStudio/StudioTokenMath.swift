@@ -1,5 +1,5 @@
+import CoreGraphics
 import Foundation
-import SwiftUI
 
 struct RGBColor: Sendable, Equatable {
     let red: Double
@@ -35,7 +35,7 @@ struct ResolvedStudioTheme: Sendable, Equatable {
     let headlineSize: CGFloat
     let titleSize: CGFloat
     let displaySize: CGFloat
-    let fontDesign: Font.Design
+    let fontDesign: AppleFontDesign
 }
 
 enum StudioTokenMath {
@@ -236,23 +236,7 @@ enum StudioTokenMath {
             headlineSize: CGFloat((base * ratio).rounded()),
             titleSize: CGFloat((base * ratio * ratio).rounded()),
             displaySize: CGFloat((base * ratio * ratio * ratio).rounded()),
-            fontDesign: candidate.typography.appleFontDesign.swiftUIFontDesign
+            fontDesign: candidate.typography.appleFontDesign
         )
-    }
-}
-
-extension Color {
-    init(hex: String) {
-        if let rgb = StudioTokenMath.parseHex(hex) {
-            self.init(
-                .sRGB,
-                red: rgb.red / 255.0,
-                green: rgb.green / 255.0,
-                blue: rgb.blue / 255.0,
-                opacity: 1.0
-            )
-        } else {
-            self = .secondary
-        }
     }
 }

@@ -18,7 +18,7 @@ struct NativeSpecimenView: View {
     }
 
     private var activeFontDesign: Font.Design {
-        store.previewGrayscaleWireframe ? .default : theme.fontDesign
+        store.previewGrayscaleWireframe ? .default : theme.fontDesign.swiftUIFontDesign
     }
 
     var body: some View {

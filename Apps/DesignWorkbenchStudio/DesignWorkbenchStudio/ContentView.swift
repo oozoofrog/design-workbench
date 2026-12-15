@@ -3,7 +3,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    /// `.full` is the complete SwiftUI window (iOS, iPadOS). `.centerStageOnly` renders just the center stage and
+    /// its sheets, for the macOS AppKit shell, which owns the toolbar, layers sidebar and inspector natively.
+    enum Chrome: Equatable {
+        case full
+        case centerStageOnly
+    }
+
     @Bindable var store: StudioAppStore
+    private let chrome: Chrome
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var showInspector: Bool = true
     @State private var showLayersSidebar: Bool = true
@@ -12,8 +20,15 @@ struct ContentView: View {
     @State private var showStandaloneExporter: Bool = false
     @State private var standaloneExportData: Data = Data()
 
+    init(store: StudioAppStore, chrome: Chrome = .full) {
+        self.store = store
+        self.chrome = chrome
+    }
+
+    private var showsEmbeddedChrome: Bool { chrome == .full }
+
     private var activeTheme: ResolvedStudioTheme? {
-        store.resolvedTheme(systemColorScheme: systemColorScheme)
+        store.resolvedTheme(isSystemDark: systemColorScheme == .dark)
     }
 
     private var navTitle: String {
@@ -26,25 +41,41 @@ struct ContentView: View {
         return "Design Studio"
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationStack {
-            Group {
-                if store.session != nil {
-                    studioWorkspace
-                } else if store.canvasEditor.isStandaloneMode {
-                    standaloneCanvasWorkspace
-                } else {
-                    disconnectedWelcomeView
+        switch chrome {
+        case .full:
+            withSheets(
+                NavigationStack {
+                    workspaceGroup
+                        .navigationTitle(navTitle)
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.inline)
+                        #endif
+                        .toolbar {
+                            toolbarContent
+                        }
                 }
-            }
-            .navigationTitle(navTitle)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                toolbarContent
+            )
+        case .centerStageOnly:
+            withSheets(workspaceGroup)
+        }
+    }
+
+    private var workspaceGroup: some View {
+        Group {
+            if store.session != nil {
+                studioWorkspace
+            } else if store.canvasEditor.isStandaloneMode {
+                standaloneCanvasWorkspace
+            } else {
+                disconnectedWelcomeView
             }
         }
+    }
+
+    private func withSheets<Content: View>(_ content: Content) -> some View {
+        content
         .fileImporter(
             isPresented: $showStandaloneImporter,
             allowedContentTypes: [.dwCanvas, .json]
@@ -90,7 +121,7 @@ struct ContentView: View {
                 switch store.centerStageMode {
                 case .draw:
                     HStack(spacing: 0) {
-                        if showLayersSidebar {
+                        if showsEmbeddedChrome && showLayersSidebar {
                             LayersSidebarView(editor: store.canvasEditor)
                             Divider()
                         }
@@ -147,7 +178,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .inspector(isPresented: $showInspector) {
+        .modifier(EmbeddedInspector(enabled: showsEmbeddedChrome, isPresented: $showInspector) {
             if store.centerStageMode == .draw {
                 CanvasInspectorView(editor: store.canvasEditor, studioStore: store, theme: activeTheme)
                     .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
@@ -155,7 +186,7 @@ struct ContentView: View {
                 InspectorPanelView(store: store)
                     .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
             }
-        }
+        })
     }
 
     @ViewBuilder
@@ -163,7 +194,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             statusBanners
             HStack(spacing: 0) {
-                if showLayersSidebar {
+                if showsEmbeddedChrome && showLayersSidebar {
                     LayersSidebarView(editor: store.canvasEditor)
                     Divider()
                 }
@@ -171,10 +202,10 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .inspector(isPresented: $showInspector) {
+        .modifier(EmbeddedInspector(enabled: showsEmbeddedChrome, isPresented: $showInspector) {
             CanvasInspectorView(editor: store.canvasEditor, studioStore: nil, theme: nil)
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 400)
-        }
+        })
     }
 
     private var draftStageHeaderBar: some View {
@@ -713,6 +744,22 @@ struct ContentView: View {
         case .connecting, .reconnecting: return "arrow.triangle.2.circlepath"
         case .failed: return "exclamationmark.triangle"
         case .disconnected: return "antenna.radiowaves.left.and.right.slash"
+        }
+    }
+}
+
+/// Applies `.inspector` only when the SwiftUI view owns the inspector (not when the AppKit shell does).
+private struct EmbeddedInspector<InspectorContent: View>: ViewModifier {
+    let enabled: Bool
+    @Binding var isPresented: Bool
+    @ViewBuilder let inspector: () -> InspectorContent
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.inspector(isPresented: $isPresented) { inspector() }
+        } else {
+            content
         }
     }
 }

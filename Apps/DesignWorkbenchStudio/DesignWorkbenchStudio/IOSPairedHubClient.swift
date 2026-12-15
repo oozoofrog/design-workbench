@@ -2,7 +2,6 @@
 import DesignWorkbenchSwiftailKit
 import Foundation
 import Observation
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -447,7 +446,7 @@ final class IOSPairedHubClient {
         }
     }
 
-    func handleScenePhase(_ phase: ScenePhase) {
+    func handleLifecyclePhase(_ phase: StudioLifecyclePhase) {
         switch phase {
         case .inactive:
             // Preserve Split View / Slide Over / Control Center transitions on iPad.
@@ -490,8 +489,6 @@ final class IOSPairedHubClient {
                     self.startHubEventLoop()
                 }
             }
-        @unknown default:
-            break
         }
     }
 

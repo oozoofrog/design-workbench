@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 enum PlatformTarget: String, Codable, Sendable, Hashable, CaseIterable {
     case web
@@ -20,15 +19,6 @@ enum AppleFontDesign: String, Codable, Sendable, Hashable, CaseIterable {
     case rounded
     case monospaced
     case serif
-
-    var swiftUIFontDesign: Font.Design {
-        switch self {
-        case .default: .default
-        case .rounded: .rounded
-        case .monospaced: .monospaced
-        case .serif: .serif
-        }
-    }
 }
 
 enum LightingMood: String, Codable, Sendable, Hashable, CaseIterable {

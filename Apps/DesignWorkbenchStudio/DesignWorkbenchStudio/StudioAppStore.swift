@@ -1,7 +1,14 @@
 import DesignWorkbenchSwiftailKit
 import Foundation
 import Observation
-import SwiftUI
+
+/// UI-framework-neutral app lifecycle phase. SwiftUI's `ScenePhase` is mapped at the iOS edge
+/// (see `SwiftUIHelpers.swift`); the macOS AppKit shell maps `NSApplication` activation notifications.
+enum StudioLifecyclePhase: Sendable, Equatable {
+    case active
+    case inactive
+    case background
+}
 
 enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
     case draw
@@ -106,6 +113,10 @@ final class StudioAppStore {
     var unseenLiveAnnouncement: HubProjectSummary?
     var userBrowsingProjectList: Bool = false
     var showPairingSheet: Bool = false
+    /// Window-chrome visibility owned by the macOS AppKit shell (`StudioWindowController`).
+    /// The iOS `ContentView` keeps equivalent local `@State` and ignores these.
+    var isInspectorVisible: Bool = true
+    var isLayersSidebarVisible: Bool = true
     var activeDraftSchemeLoader: DraftSchemeHandler.Loader?
     var onRemoteCanvasUpdated: ((StudioSSECanvasUpdated) -> Void)?
     let canvasEditor = CanvasEditorStore()
@@ -235,10 +246,10 @@ final class StudioAppStore {
         return stages
     }
 
-    func resolvedTheme(systemColorScheme: ColorScheme) -> ResolvedStudioTheme? {
+    func resolvedTheme(isSystemDark: Bool) -> ResolvedStudioTheme? {
         guard let candidate = selectedCandidate else { return nil }
         let isDark: Bool = switch previewAppearance {
-        case .system: systemColorScheme == .dark
+        case .system: isSystemDark
         case .light: false
         case .dark: true
         }
@@ -286,9 +297,9 @@ final class StudioAppStore {
         #endif
     }
 
-    func handleScenePhase(_ phase: ScenePhase) {
+    func handleLifecyclePhase(_ phase: StudioLifecyclePhase) {
         #if os(iOS)
-        iosHubClient?.handleScenePhase(phase)
+        iosHubClient?.handleLifecyclePhase(phase)
         #endif
     }
 

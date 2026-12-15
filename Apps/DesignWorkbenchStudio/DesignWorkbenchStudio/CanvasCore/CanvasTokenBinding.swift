@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import SwiftUI
 
 /// Resolves Design Workbench semantic tokens (`ResolvedStudioTheme?`) against canvas nodes,
 /// gracefully falling back to each node's literal colors/radii/spacing/typography when no session is attached.
@@ -128,8 +127,6 @@ enum CanvasTokenBinding {
             copy.fontFamily = "SF Pro Rounded"
         case .default:
             copy.fontFamily = "SF Pro Text"
-        @unknown default:
-            break
         }
         return copy
     }
