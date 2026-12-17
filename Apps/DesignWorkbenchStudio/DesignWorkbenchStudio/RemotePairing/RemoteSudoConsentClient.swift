@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import Security
+import DesignWorkbenchSwiftailKit
 
 /// A consent RemoteSudo issued for one pairing request. Single use, bound to this app's code identity.
 struct RemotePairConsentLease: Sendable, Equatable {
@@ -27,16 +28,6 @@ struct RemotePairApproverDevice: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
-enum RemotePairConsentError: Error, Equatable, Sendable {
-    /// RemoteSudo is not running, refused the caller, or the channel failed: never an approval.
-    case unavailable(String)
-    case untrustedServer(String)
-    case timedOut
-    case denied(code: String)
-    case invalidResponse(String)
-    case cancelled
-}
-
 /// Who Design Studio asks for a person's consent. Implemented by RemoteSudo; replaced by a mock in tests.
 protocol RemotePairConsentProvider: Sendable {
     func listApprovers() async throws(RemotePairConsentError) -> [RemotePairApproverDevice]
@@ -59,11 +50,6 @@ struct RemoteSudoConsentClient: RemotePairConsentProvider {
     static let operation = "approve_pairing"
     static let kind = "agent_tool"
     static let requiredAuthMethod = "remote_ios_device_key"
-    static let serverRequirement =
-        #"identifier "dev.oozoofrog.RemoteSudoMac" and anchor apple generic"#
-        + #" and certificate leaf[subject.OU] = "HY47J4787Q""#
-    static let maxPayload = 2_097_152
-
     var socketPath: String
     var verifiesServer = true
     var timeoutSeconds = 150
@@ -93,9 +79,9 @@ struct RemoteSudoConsentClient: RemotePairConsentProvider {
         var risk = "strict"
         var allowRemoteUnlock = true
         var preferRemoteUnlock = true
-        var requiredApproverDeviceID: String
-        var confirmationSalt: String
-        var confirmationCommitment: String
+        var requiredApproverDeviceID: String?
+        var confirmationSalt: String?
+        var confirmationCommitment: String?
     }
 
     struct Consume: Encodable {
@@ -142,6 +128,47 @@ struct RemoteSudoConsentClient: RemotePairConsentProvider {
 
     // MARK: Provider
 
+    /// Setup is its own one-shot consent. It never grants a peer access.
+    static let setupSubject = "design-studio-window"
+    static let setupOperation = "enable_pairing_approvals"
+    static let setupSummary = "Design Studio · 이 Mac의 원격 페어링 요청 받기 켜기 · 이 승인 기기로 고정 · 기기 등록마다 6자리 확인 필요"
+
+    static func setupRequest(for host: RemotePairHostContext) -> Request {
+        let id = UUID().uuidString
+        let material = [setupSubject, setupOperation, id, host.hostID, host.stableID, host.fqdn].map { Data($0.utf8) }
+        let digest = RemotePairCrypto.hex(RemotePairCrypto.sha256(RemotePairCrypto.lengthPrefixed(material)))
+        return Request(id: id, method: "authorize_action", authorizeAction: Authorize(
+            subject: setupSubject, operation: setupOperation, summary: setupSummary,
+            parametersDigest: digest, requestedTTLSeconds: 120))
+    }
+
+    static func setupDevice(response: Response, request: Request, now: Date) throws(RemotePairConsentError) -> RemotePairApproverDevice {
+        try checkEnvelope(response, request: request)
+        guard let action = request.authorizeAction, action.subject == setupSubject, action.operation == setupOperation,
+              let grant = response.actionAuthorized, let id = grant.approvedByDeviceID, UUID(uuidString: id) != nil,
+              let hash = grant.approvedByDeviceKeySHA256, hash.utf8.count == 64,
+              hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              UUID(uuidString: grant.leaseId) != nil, grant.expiresAt > now,
+              grant.expiresAt.timeIntervalSince(now) <= 120 else { throw .invalidResponse("invalid setup grant") }
+        let device = RemotePairApproverDevice(deviceID: id.uppercased(),
+            deviceName: PairingDeviceNameSanitizer.sanitize(grant.approvedByDevice ?? "", fallback: "RemoteSudo"), keySHA256: hash)
+        _ = try lease(from: response, request: request, approver: device)
+        return device
+    }
+
+    func enablePairing(for host: RemotePairHostContext) async throws(RemotePairConsentError) -> RemotePairApproverDevice {
+        let request = Self.setupRequest(for: host)
+        let reply = try await exchange(request)
+        let device = try Self.setupDevice(response: reply, request: request, now: Date())
+        let lease = try Self.lease(from: reply, request: request, approver: device)
+        guard !Task.isCancelled else { throw .cancelled }
+        try await spend(lease, subject: Self.setupSubject, operation: Self.setupOperation)
+        guard !Task.isCancelled, let registered = try await listApprovers().first(where: {
+            $0.deviceID == device.deviceID && $0.keySHA256 == device.keySHA256
+        }) else { throw .invalidResponse("setup approver unavailable") }
+        return registered
+    }
+
     func listApprovers() async throws(RemotePairConsentError) -> [RemotePairApproverDevice] {
         let request = Request(id: UUID().uuidString, method: "list_approver_devices")
         let response = try await exchange(request)
@@ -168,9 +195,13 @@ struct RemoteSudoConsentClient: RemotePairConsentProvider {
     }
 
     func consume(_ lease: RemotePairConsentLease) async throws(RemotePairConsentError) {
+        try await spend(lease, subject: Self.subject, operation: Self.operation)
+    }
+
+    private func spend(_ lease: RemotePairConsentLease, subject: String, operation: String) async throws(RemotePairConsentError) {
         let request = Request(
             id: UUID().uuidString, method: "consume_action",
-            consumeAction: Consume(leaseId: lease.leaseID, parametersDigest: lease.parametersDigest)
+            consumeAction: Consume(leaseId: lease.leaseID, subject: subject, operation: operation, parametersDigest: lease.parametersDigest)
         )
         let response = try await exchange(request)
         try Self.checkEnvelope(response, request: request)
@@ -221,144 +252,7 @@ struct RemoteSudoConsentClient: RemotePairConsentProvider {
     // MARK: Socket
 
     private func exchange(_ request: Request) async throws(RemotePairConsentError) -> Response {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let payload = try? encoder.encode(request) else { throw .invalidResponse("cannot encode the request") }
-        let path = socketPath
-        let verifies = verifiesServer
-        let timeout = timeoutSeconds
-        let holder = SocketHolder()
-        let result: Result<Data, RemotePairConsentError> = await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                // The answer waits for a person, so the blocking socket runs off the cooperative pool.
-                DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: Self.roundTrip(payload, path: path, verifies: verifies, timeout: timeout, holder: holder))
-                }
-            }
-        } onCancel: {
-            // Closing the socket makes RemoteSudo cancel the pending approval (client disconnect).
-            holder.shutdown()
-        }
-        if Task.isCancelled { throw .cancelled }
-        let data = try result.get()
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let response = try? decoder.decode(Response.self, from: data) else {
-            throw .invalidResponse("RemoteSudo sent JSON this version cannot read")
-        }
-        return response
-    }
-
-    final class SocketHolder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var descriptor: Int32 = -1
-        private var cancelled = false
-
-        func set(_ fd: Int32) -> Bool {
-            lock.withLock {
-                guard !cancelled else { return false }
-                descriptor = fd
-                return true
-            }
-        }
-
-        func shutdown() {
-            lock.withLock {
-                cancelled = true
-                if descriptor >= 0 { Darwin.shutdown(descriptor, SHUT_RDWR) }
-            }
-        }
-
-        func clear() { lock.withLock { descriptor = -1 } }
-    }
-
-    private static func roundTrip(_ payload: Data, path: String, verifies: Bool, timeout: Int, holder: SocketHolder) -> Result<Data, RemotePairConsentError> {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return .failure(.unavailable("socket path too long")) }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .failure(.unavailable("cannot create a socket")) }
-        defer {
-            holder.clear()
-            close(fd)
-        }
-        guard holder.set(fd) else { return .failure(.cancelled) }
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var tv = timeval(tv_sec: timeout, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard connected == 0 else { return .failure(.unavailable("RemoteSudo is not running")) }
-        if verifies, let problem = verifyServer(fd) { return .failure(.untrustedServer(problem)) }
-        var framed = withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) }
-        framed.append(payload)
-        guard writeAll(fd, framed) else { return .failure(.unavailable("lost the connection to RemoteSudo")) }
-        switch readExactly(fd, 4) {
-        case .failure(let error): return .failure(error)
-        case .success(let header):
-            let length = header.reduce(0) { $0 << 8 | Int($1) }
-            guard length > 0, length <= maxPayload else { return .failure(.invalidResponse("response too large")) }
-            return readExactly(fd, length)
-        }
-    }
-
-    /// Nil when the peer is this user's RemoteSudo app signed by the owner's team; otherwise the reason.
-    static func verifyServer(_ fd: Int32) -> String? {
-        var credentials = xucred()
-        var length = socklen_t(MemoryLayout<xucred>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &credentials, &length) == 0, credentials.cr_uid == getuid() else {
-            return "the socket's server runs as another user"
-        }
-        var token = audit_token_t()
-        length = socklen_t(MemoryLayout<audit_token_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else {
-            return "cannot read the server's audit token"
-        }
-        let attributes = [kSecGuestAttributeAudit as String: withUnsafeBytes(of: &token) { Data($0) }]
-        var code: SecCode?
-        var requirement: SecRequirement?
-        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(serverRequirement as CFString, [], &requirement) == errSecSuccess, let requirement,
-              SecCodeCheckValidity(code, [], requirement) == errSecSuccess else {
-            return "the socket's server is not the signed RemoteSudo app"
-        }
-        return nil
-    }
-
-    private static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
-        var offset = 0
-        while offset < data.count {
-            let n = data.withUnsafeBytes { buffer in
-                buffer.baseAddress.map { Darwin.write(fd, $0 + offset, buffer.count - offset) } ?? -1
-            }
-            if n < 0, errno == EINTR { continue }
-            guard n > 0 else { return false }
-            offset += n
-        }
-        return true
-    }
-
-    private static func readExactly(_ fd: Int32, _ count: Int) -> Result<Data, RemotePairConsentError> {
-        var data = Data(count: count)
-        var offset = 0
-        while offset < count {
-            let n = data.withUnsafeMutableBytes { buffer in
-                buffer.baseAddress.map { read(fd, $0 + offset, count - offset) } ?? -1
-            }
-            if n < 0, errno == EINTR { continue }
-            if n < 0, errno == EAGAIN { return .failure(.timedOut) }
-            guard n > 0 else { return .failure(.unavailable("RemoteSudo closed the connection")) }
-            offset += n
-        }
-        return .success(data)
+        try await RemoteSudoSocket(socketPath: socketPath, verifiesServer: verifiesServer, timeoutSeconds: timeoutSeconds).exchange(request)
     }
 }
 #endif

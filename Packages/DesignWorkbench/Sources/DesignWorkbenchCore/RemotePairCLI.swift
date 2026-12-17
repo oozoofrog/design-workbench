@@ -4,7 +4,7 @@ import Foundation
 /// `~/Library/Application Support/design-workbench/remote-pair/`.
 ///
 /// There is deliberately no approve, revoke or settings verb: approving needs the owner's RemoteSudo iPhone,
-/// and turning remote approval on, choosing the approver or removing devices needs the owner at the Mac.
+/// including the separate opt-in prompted by request-setup. Replacing a pin or removing devices is local.
 /// `remote-open` only opens a 10-minute request window; `cancel` closes it and stops any request in flight.
 public enum RemotePairCLI {
     public static let rootOverrideKey = "DESIGN_WORKBENCH_REMOTE_PAIR_DIR"
@@ -64,6 +64,9 @@ public enum RemotePairCLI {
         switch sub {
         case "status":
             return try status(root: root, json: args.contains("--json"))
+        case "request-setup":
+            try writeCommand(sub, root: root, now: now)
+            return ["Asked Design Studio to request owner consent through RemoteSudo. Check pairing status for the result."]
         case "remote-open", "cancel":
             try writeCommand(sub, root: root, now: now)
             return [sub == "cancel"
@@ -72,7 +75,7 @@ public enum RemotePairCLI {
         case "approve", "allow", "accept", "approve-session", "revoke", "remove", "enable", "disable", "recover", "settings":
             throw Failure("\"\(sub)\" is not available from the command line. Approvals happen only on the owner's RemoteSudo iPhone; settings and device removal need the owner at the Mac.")
         default:
-            throw Failure("Unknown pairing subcommand \"\(sub)\" (expected status, remote-open, or cancel).")
+            throw Failure("Unknown pairing subcommand \"\(sub)\" (expected status, request-setup, remote-open, or cancel).")
         }
     }
 
@@ -110,7 +113,9 @@ public enum RemotePairCLI {
     static func writeCommand(_ command: String, root: URL, now: Date) throws {
         let commands = root.appendingPathComponent("commands", isDirectory: true)
         try FileManager.default.createDirectory(at: commands, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let body = try JSONSerialization.data(withJSONObject: ["command": command])
+        var object: [String: Any] = ["command": command]
+        if command == "request-setup" { object["issuedAt"] = now.timeIntervalSinceReferenceDate }
+        let body = try JSONSerialization.data(withJSONObject: object)
         let url = commands.appendingPathComponent("\(Int(now.timeIntervalSince1970 * 1000))-\(UUID().uuidString).json")
         guard FileManager.default.createFile(atPath: url.path, contents: body, attributes: [.posixPermissions: 0o600]) else {
             throw Failure("Could not write the command for Design Studio.")

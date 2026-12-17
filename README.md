@@ -48,7 +48,7 @@ Open **Design Studio** on the Mac (menu bar Hub), or on a once-paired iPhone/iPa
 
 ### Code on demand and live views on Mac
 
-Design Studio 0.2.0 uses SwiftalPreview from [Swiftal 0.15.0](https://github.com/oozoofrog/Swiftal/releases/tag/v0.15.0) on both Mac and iPhone. Xcode resolves this dependency from GitHub. These commands bundle the preview SDK and XPC service into the Mac app and check the exchange. Run the last command only for a trusted workspace and adapter.
+Design Studio 0.3.0 uses SwiftalPreview from [Swiftal 0.16.0](https://github.com/oozoofrog/Swiftal/releases/tag/v0.16.0) on both Mac and iPhone. Xcode resolves this dependency from GitHub. These commands bundle the preview SDK and XPC service into the Mac app and check the exchange. Run the last command only for a trusted workspace and adapter.
 
 ```sh
 tools=Apps/DesignWorkbenchStudio/Tools
@@ -70,6 +70,8 @@ In **앱 시연**, use **코드 열기** to review a UTF-8 Swift file of up to 1
 Register a local project once to load its compiled view automatically. **프로젝트 갱신** rebuilds from the local adapter and production sources. It is required after changing Studio, Xcode, the project or its adapter. The original main.swift, app services and package scripts are excluded. Only matching cached host and module digests load automatically. Swift code images remain mapped until Studio quits.
 
 **실시간 뷰** sends only the selected running Swiftal surface and returns click, pointer, drag and scroll input to that surface. For a compatible SwiftPM executable with main.swift, run `"$tools/prepare-live-app.py" "$project" "$swiftal" CydeckMenu "$work/developer-app"` and build the staged app with its usual local build command. The extra menu bar item installs only in that copy. Select a visible view, explicitly authorize sharing, and provide the reachable host address, port and key privately to the viewer. Both direct modes require a routable TCP connection. No port mapping or relay is configured. Invitations expire in two minutes and a live session lasts up to 15 minutes. Stop from the sharing menu or Studio.
+
+For remote requests from an already trusted iPhone, see [RemoteSudo pairing and live control](Apps/DesignWorkbenchStudio/REMOTE-PAIRING.md). Add `--cydeck-relay` to the staging command for the Cydeck developer build. Compare the six digits before approving control. The viewer waits for Design Studio to return to the foreground.
 
 ### Control a Mac view from an iPhone
 

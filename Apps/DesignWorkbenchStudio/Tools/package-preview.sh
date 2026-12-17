@@ -42,6 +42,8 @@ if nm -u "$products/SwiftalPreview.o" | grep '___llvm_profile_runtime' >/dev/nul
 fi
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 ${flags[@]+"${flags[@]}"} -I "$products" \
     "$tools/PreviewExchange.swift" -Xlinker -dead_strip "$products"/{SwiftalPreview,Swiftal,SwiftalMetal,SwiftalDSL,SwiftalCore}.o -o "$service/Contents/MacOS/PreviewExchange"
-codesign --force --sign - "$service"
-codesign --force --sign - "$app"
+# RemoteSudo verifies the Developer ID of Studio for remote owner enrollment.
+identity="${STUDIO_SIGN_IDENTITY:--}"
+codesign --force --sign "$identity" "$service"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

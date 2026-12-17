@@ -109,8 +109,11 @@ struct ContentView: View {
             }
         }
         #if canImport(SwiftalPreview)
-        .fullScreenCover(isPresented: $showLiveView) {
-            LivePreviewPhone()
+        .onChange(of: store.liveRelayOffer, initial: true) { _, offer in
+            if offer != nil { showLiveView = true }
+        }
+        .fullScreenCover(isPresented: $showLiveView, onDismiss: { store.liveRelayOffer = nil }) {
+            LivePreviewPhone(offer: $store.liveRelayOffer)
         }
         #endif
     }

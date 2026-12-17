@@ -409,6 +409,53 @@ private func status(of error: any Error) -> RemotePairStatus? {
         #expect(harness.settingsStore.load() == .off)
     }
 
+    @Test func ownerSetupPinsOnePhoneWithoutPairing() async throws {
+        let h = Harness(enabled: false)
+        let before = await h.host.currentSettings()
+        #expect(await h.host.applyOwnerApproval(approverDevice, ifUnchanged: before))
+        #expect(h.settingsStore.load().approver?.keySHA256 == approverDevice.keySHA256)
+        #expect(await h.host.publicStatus().window == nil)
+        #expect(h.consent.consumedCount == 0)
+        var other = approverDevice
+        other.keySHA256 = String(repeating: "cf", count: 32)
+        #expect(await !h.host.applyOwnerApproval(other, ifUnchanged: before))
+        let pinned = await h.host.currentSettings()
+        #expect(await !h.host.applyOwnerApproval(other, ifUnchanged: pinned))
+        let id = try await h.openWindow()
+        let intent = try await h.request(windowID: id)
+        #expect(try await h.settle() == "approved")
+        #expect(try await h.claim(intent).status == .approved)
+        #expect(await h.host.preApprove(h.approval()) == true)
+        #expect(h.consent.consumedCount == 1)
+    }
+
+    @Test func setupChecksScopeSignatureExpiryAndResponse() throws {
+        let now = Date()
+        let context = RemotePairHostContext(hostID: "m", macName: "test", stableID: "nMAC", fqdn: "a.ts.net")
+        let request = RemoteSudoConsentClient.setupRequest(for: context)
+        let action = try #require(request.authorizeAction)
+        #expect(action.parametersDigest != RemoteSudoConsentClient.setupRequest(for: context).authorizeAction?.parametersDigest)
+        var reply = RemoteSudoConsentClient.Response(
+            id: request.id, ok: true,
+            actionAuthorized: .init(leaseId: UUID().uuidString, kind: action.kind, subject: action.subject,
+                operation: action.operation, parametersDigest: action.parametersDigest, expiresAt: now.addingTimeInterval(119),
+                remainingUses: 1, authMethod: "remote_ios_device_key", approvedByDevice: approverDevice.deviceName,
+                approvedByDeviceID: approverDevice.deviceID, approvedByDeviceKeySHA256: approverDevice.keySHA256))
+        #expect(try RemoteSudoConsentClient.setupDevice(response: reply, request: request, now: now) == approverDevice)
+        #expect(throws: RemotePairConsentError.self) {
+            try RemoteSudoConsentClient.setupDevice(response: reply, request: request, now: now.addingTimeInterval(121))
+        }
+        reply.actionAuthorized?.operation = "approve_pairing"
+        #expect(throws: RemotePairConsentError.self) {
+            try RemoteSudoConsentClient.setupDevice(response: reply, request: request, now: now)
+        }
+        reply.actionAuthorized?.operation = action.operation
+        reply.actionAuthorized?.authMethod = "local"
+        #expect(throws: RemotePairConsentError.self) {
+            try RemoteSudoConsentClient.setupDevice(response: reply, request: request, now: now)
+        }
+    }
+
     @Test func consentLeaseValidationFailsClosed() throws { // N18, X13
         let approver = approverDevice
         let request = RemoteSudoConsentClient.Request(
@@ -1070,6 +1117,71 @@ private func status(of error: any Error) -> RemotePairStatus? {
         try await Task.sleep(for: .milliseconds(50))
         #expect(await h.hub.claimOffersClosed == 1)
         #expect(h.kitStore.load()?.verifiers.count == 2) // codes stay valid; nothing was paired
+    }
+}
+
+struct MacCydeckRelayTests {
+    @Test func ticketDoesNotConsumeFollowingHandshakeBytes() async throws {
+        let ticket = try CydeckTicket()
+        #expect(ticket.hex.count == 64)
+        #expect(ticket.hex.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+        let pipe = makePipe()
+        let payload: [UInt8] = [0, 0xff, 10, 95]
+        try await pipe.client.write(Array(ticket.hex.utf8) + payload)
+        #expect(await ticket.verify(pipe.server, until: .now.advanced(by: .seconds(1))))
+        #expect(try await pipe.server.read(upTo: payload.count) == payload)
+        await pipe.client.close()
+    }
+
+    @Test func rejectsMismatchesAndTimesOutPartialInput() async throws {
+        let ticket = try CydeckTicket()
+        let wrong = makePipe()
+        try await wrong.client.write(Array(repeating: 0x78, count: 64))
+        #expect(await ticket.verify(wrong.server, until: .now.advanced(by: .seconds(1))) == false)
+        await wrong.client.close()
+        let partial = makePipe()
+        try await partial.client.write(Array(ticket.hex.utf8.prefix(63)))
+        #expect(await ticket.verify(partial.server, until: .now.advanced(by: .milliseconds(50))) == false)
+        #expect(try await partial.client.read(upTo: 1) == nil)
+    }
+
+    @Test func mailboxConsumesOnceRejectsStaleRequestsAndKeepsSecretsPrivate() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let files = CydeckRelayFiles(supportRoot: root)
+        let directory = root.appendingPathComponent("cydeck-relay")
+        let request = directory.appendingPathComponent("request")
+        let invite = directory.appendingPathComponent("invite.json")
+        let status = directory.appendingPathComponent("status.json")
+        try #require(files.prepare())
+        try #require(RemotePairFiles.writeAtomically(Data("start\n".utf8), to: request))
+        #expect(files.consume() == .start)
+        #expect(files.consume() == nil)
+        try #require(RemotePairFiles.writeAtomically(Data("start".utf8), to: request))
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: request.path)
+        #expect(files.consume() == nil)
+        try #require(RemotePairFiles.writeAtomically(Data("start".utf8), to: request))
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: request.path)
+        #expect(files.consume() == nil)
+        try #require(RemotePairFiles.writeAtomically(Data("stop".utf8), to: request))
+        #expect(files.consume() == .stop)
+        let ticket = try CydeckTicket()
+        #expect(!files.invite(host: "127.0.0.1", ticket: ticket))
+        try #require(files.invite(host: "100.75.2.1", ticket: ticket))
+        let attrs = try fm.attributesOfItem(atPath: invite.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let data = try Data(contentsOf: invite)
+        let item = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(item["port"] as? Int == 4751)
+        #expect((item["ticket"] as? String)?.count == 64)
+        let text = try String(contentsOf: status, encoding: .utf8)
+        #expect(!text.contains("ticket"))
+        try #require(RemotePairFiles.writeAtomically(Data("start".utf8), to: request))
+        try #require(files.prepare())
+        #expect(files.consume() == nil)
+        #expect(!fm.fileExists(atPath: invite.path))
     }
 }
 #endif

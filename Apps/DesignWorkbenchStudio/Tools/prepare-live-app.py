@@ -11,6 +11,7 @@ parser.add_argument("project", type=Path)
 parser.add_argument("swiftal", type=Path)
 parser.add_argument("target")
 parser.add_argument("destination", type=Path)
+parser.add_argument("--cydeck-relay", action="store_true", help="add opt-in RemoteSudo live-view consent to CydeckMenu")
 args = parser.parse_args()
 app, sdk, stage = (p.resolve() for p in (args.project, args.swiftal, args.destination))
 if stage.exists() or app in stage.parents or sdk in stage.parents:
@@ -41,5 +42,14 @@ bootstrap = """import SwiftalPreview
 import Dispatch
 DispatchQueue.main.async { LiveApplicationSharing.install() }
 """
+if args.cydeck_relay:
+    if args.target != "CydeckMenu" or "shareApprovedView(" not in (sdk / "Sources/SwiftalPreview/LiveApplicationSharing.swift").read_text():
+        parser.error("expected CydeckMenu and a Swiftal checkout with the external approval API")
+    tools = Path(__file__).resolve().parent
+    studio = tools.parent / 'DesignWorkbenchStudio'
+    for src in [studio/'LiveRelay.swift', studio/'RemotePairing/RemoteSudoSocket.swift',
+                tools/'Relay/ViewConsent.swift', tools/'Relay/CydeckLiveReceiver.swift']:
+        shutil.copy2(src, (stage / entry).parent / src.name)
+    bootstrap += "DispatchQueue.main.async { CydeckLiveReceiver.shared.install() }\n"
 (stage / entry).write_text(bootstrap + (app / entry).read_text())
 print(stage)

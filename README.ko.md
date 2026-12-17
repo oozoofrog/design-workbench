@@ -42,7 +42,7 @@ Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에�
 
 ### Mac에서 코드 온 디맨드와 실시간 뷰 사용하기
 
-Design Studio 0.2.0은 Mac과 iPhone에서 [Swiftal 0.15.0](https://github.com/oozoofrog/Swiftal/releases/tag/v0.15.0)의 SwiftalPreview를 사용합니다. Xcode가 이 버전을 자동으로 가져옵니다. 아래 절차는 Mac 앱에 컴파일용 모듈과 XPC 서비스를 넣고 동작을 확인합니다. 마지막 등록 명령에는 신뢰하는 프로젝트와 시연 코드만 지정하세요.
+Design Studio 0.3.0은 Mac과 iPhone에서 [Swiftal 0.16.0](https://github.com/oozoofrog/Swiftal/releases/tag/v0.16.0)의 SwiftalPreview를 사용합니다. Xcode가 이 버전을 자동으로 가져옵니다. 아래 절차는 Mac 앱에 컴파일용 모듈과 XPC 서비스를 넣고 동작을 확인합니다. 마지막 등록 명령에는 신뢰하는 프로젝트와 시연 코드만 지정하세요.
 
 ```sh
 tools=Apps/DesignWorkbenchStudio/Tools
@@ -64,6 +64,8 @@ products="$work/dd/Build/Products/Release"
 받은 Swift 소스는 원문을 확인하고 실행을 승인해야 컴파일됩니다. 실행된 코드는 Studio와 같은 권한을 가지므로 출처와 내용을 모두 확인하세요. [단일 파일 예시](examples/previews/LocalView.swift)의 진입점은 `@MainActor func makePreview() throws -> NSViewController`입니다. 등록한 로컬 프로젝트는 호스트와 빌드 결과의 해시가 일치할 때 자동으로 열립니다. Studio, Xcode, 프로젝트나 시연 코드가 바뀌면 **프로젝트 갱신**으로 다시 컴파일하세요. 화면을 닫으면 렌더링 자원을 반환하고, 로드된 Swift 코드의 메모리는 Studio를 종료할 때 반환합니다.
 
 **실시간 뷰** 메뉴에서 선택한 Swiftal 뷰 하나를 공유하거나 상대 화면을 연결합니다. 앱을 독립 실행하려면 `"$tools/prepare-live-app.py" "$project" "$swiftal" CydeckMenu "$work/developer-app"`으로 만든 복사본을 앱의 로컬 빌드 절차로 빌드합니다. 이 도구는 main.swift를 쓰는 SwiftPM 앱에 적용합니다. 개발용 복사본에만 추가되는 메뉴 막대의 **Swiftal 뷰 공유**에서 창을 선택하고 조작을 허용하세요. 상대방의 포인터 이동, 클릭, 드래그, 스크롤이 실제로 그 뷰에 반영됩니다. 주소와 포트, 초대 키를 상대방에게 안전하게 전달하세요. 직접 연결은 TCP로 서로 도달할 수 있는 환경에서 작동합니다. 포트를 자동 개방하거나 중계 서버를 설정하지 않습니다. 초대는 2분, 연결은 최대 15분간 유효합니다. 공유 메뉴나 Studio에서 언제든 중지할 수 있습니다.
+
+이미 RemoteSudo에 등록한 iPhone을 사용한다면 [원격 페어링과 실시간 조작 안내](Apps/DesignWorkbenchStudio/REMOTE-PAIRING.md)를 참고하세요. Cydeck 개발용 복사본을 만들 때 위 명령에 `--cydeck-relay`를 추가합니다. 두 기기의 6자리 숫자를 대조하고 조작을 승인한 뒤 Design Studio로 돌아오면 실시간 화면이 열립니다.
 
 ### iPhone에서 Mac의 뷰 조작하기
 

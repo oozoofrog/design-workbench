@@ -57,7 +57,7 @@ final class MacStudioHub {
             bytes: 4
         )
         let hostName = Host.current().localizedName ?? "Mac"
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
 
         self.hostId = hostId
         self.hostname = hostname

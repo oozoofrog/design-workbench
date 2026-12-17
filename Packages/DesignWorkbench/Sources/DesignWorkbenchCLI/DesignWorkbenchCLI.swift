@@ -6,7 +6,7 @@ import Foundation
 import Darwin
 #endif
 
-let designWorkbenchVersion = "0.2.0"
+let designWorkbenchVersion = "0.3.0"
 
 struct CLIError: Error, CustomStringConvertible {
     let message: String
@@ -36,7 +36,7 @@ func printHelp() {
       design-workbench compile [--project <dir>]
       design-workbench sync-check [--project <dir>]
       design-workbench lint [--project <dir>] [--target <paths...>] [--json] [--strict-advisory]
-      design-workbench pairing [status|remote-open|cancel] [--json]
+      design-workbench pairing [status|request-setup|remote-open|cancel] [--json]
       design-workbench host-gate [--list] [--action xcode-mcp-approve|xcode-mcp-allow-folder] [--path <dir>] [--reason <text>] [--remote] [--timeout <sec>] [--json]
       design-workbench --version
       design-workbench --help
@@ -527,7 +527,7 @@ func runHostGate(_ args: [String], projectDir: String) async throws {
 
 // MARK: - Remote pairing (narrowing actions only)
 
-/// See `RemotePairCLI`: status, remote-open and cancel only. There is no approve, revoke or settings verb.
+/// See `RemotePairCLI`: status, request-setup, remote-open and cancel only. There is no approve, revoke or settings verb.
 func runPairing(_ args: [String]) throws {
     let environment = ProcessInfo.processInfo.environment
     // The override only moves the CLI's own files (tests); the app always uses its Application Support folder.

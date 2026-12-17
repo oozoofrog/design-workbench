@@ -176,7 +176,19 @@ actor RemotePairingHost {
         }
     }
 
-    // MARK: Settings (changed only by the Mac UI after local authentication)
+    // MARK: Settings
+
+    /// A paired phone may opt in. It cannot replace an existing pin or issue the pairing itself.
+    func applyOwnerApproval(_ device: RemotePairApproverDevice, ifUnchanged before: RemotePairSettings) -> Bool {
+        guard !Task.isCancelled, settings == before, settingsStore.load() == before,
+              before.approver == nil || (before.approver?.deviceID == device.deviceID
+                && before.approver?.keySHA256 == device.keySHA256) else { return false }
+        let pin = RemotePairPinnedApprover(deviceID: device.deviceID, deviceName: device.deviceName,
+                                           keySHA256: device.keySHA256, pinnedAt: now())
+        return applySettings(.init(remoteApprovalEnabled: true, approver: pin), event: "remote_owner_enabled")
+            && settings.isRemoteApprovalUsable && settings.approver?.keySHA256 == pin.keySHA256
+    }
+
 
     func currentSettings() -> RemotePairSettings { settings }
 

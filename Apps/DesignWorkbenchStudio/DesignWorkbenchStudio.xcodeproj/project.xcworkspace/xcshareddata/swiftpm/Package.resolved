@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/oozoofrog/Swiftal",
       "state" : {
-        "revision" : "253ca1b8ae886ee8dd67649c09108399f4829240",
-        "version" : "0.15.0"
+        "revision" : "c21e9c882d1ed3e3443ddc9e9909c568ad4d85bc",
+        "version" : "0.16.0"
       }
     }
   ],

@@ -75,6 +75,17 @@ struct RemotePairCLITests {
         #expect(after == before)
     }
 
+    @Test func setupAsksTheOwnerWithoutAcceptingAnApproverFromTheCLI() throws {
+        _ = try run(["request-setup"])
+        let directory = root.appendingPathComponent("commands")
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(files.count == 1)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: files[0])) as? [String: Any])
+        #expect(object.keys.sorted() == ["command", "issuedAt"])
+        #expect(object["command"] as? String == "request-setup")
+        #expect(object["issuedAt"] is Double)
+    }
+
     @Test func approvingRevokingAndSettingsAreNotAvailable() throws {
         for verb in ["approve", "allow", "accept", "approve-session", "revoke", "remove", "enable", "disable", "recover", "settings", "bogus"] {
             #expect(throws: RemotePairCLI.Failure.self) { _ = try run([verb]) }

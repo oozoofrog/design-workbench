@@ -823,6 +823,59 @@ public actor StudioTailnetHostService {
     }
 }
 
+#if os(macOS)
+/// A temporary listener on the running Studio node. It never changes the
+/// pairing handler, pre-approvals, or the paired hub's authorization policy.
+public struct StudioCydeckListener: Sendable {
+    public static let port: UInt16 = 4751
+    public let host: String
+    private let node: TailnetNode
+    private let listener: TailnetListener
+
+    fileprivate init(node: TailnetNode, host: String) async throws {
+        self.node = node
+        self.host = host
+        listener = try await node.listen(port: Self.port)
+    }
+
+    /// Only the node's authenticated netmap can identify the remote device.
+    /// The caller must separately validate its single-use invitation.
+    public func accept() async -> (any ByteStreamConnection)? {
+        for await connection in listener {
+            let peer = await node.whoIs(connection.remoteEndpoint.address)
+            let status = await node.status
+            guard !Task.isCancelled, status.state == .running,
+                  connection.localEndpoint.address.description == host,
+                  let peer, StudioRemotePeerIdentity.fromNetmap(
+                    peerStableID: peer.stableID, peerNodeName: peer.computedName, peerLoginName: peer.loginName,
+                    selfStableID: status.stableID,
+                    remoteAddress: connection.remoteEndpoint.address.description, remotePort: connection.remoteEndpoint.port,
+                    localAddress: host, localPort: connection.localEndpoint.port
+                  ) != nil else {
+                await connection.abort()
+                continue
+            }
+            return TailnetConnectionStreamAdapter(connection: connection)
+        }
+        return nil
+    }
+
+    public func close() async { await listener.close() }
+}
+
+extension StudioTailnetHostService {
+    public func listenForCydeck() async throws -> StudioCydeckListener {
+        guard let node else { throw StudioClientPairingError.nodeNotRunning("Studio node is offline.") }
+        let status = await node.status
+        guard status.state == .running, status.stableID?.isEmpty == false,
+              let address = status.addresses.first(where: { $0.isIPv4 }), self.node === node else {
+            throw StudioClientPairingError.nodeNotRunning("Studio node has no active tailnet IPv4 address.")
+        }
+        return try await StudioCydeckListener(node: node, host: address.description)
+    }
+}
+#endif
+
 // MARK: - iOS / iPadOS Client Service (In-Process Joiner + Persistent Dialer)
 
 public actor StudioTailnetClientService {

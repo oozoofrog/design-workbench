@@ -6,8 +6,8 @@ import Observation
 /// The hub side of `RemotePairingHost`: wires it to the tailnet service, the Mac sheet, the status file and the
 /// CLI command folder (`~/Library/Application Support/design-workbench/remote-pair/`).
 ///
-/// Every trust or settings change here passes `LocalOwnerAuthenticator` first. The CLI can only open a request
-/// window or cancel; it cannot approve, revoke, enable, pin or create recovery codes.
+/// The Mac owner manages settings locally. A signed RemoteSudo owner can also opt in to
+/// receiving pairing requests. A CLI command can only ask, open a window, or cancel.
 @MainActor
 @Observable
 final class MacRemotePairingController {
@@ -33,6 +33,10 @@ final class MacRemotePairingController {
     private var service: StudioTailnetHostService?
     private(set) var host: RemotePairingHost?
     private var pollTask: Task<Void, Never>?
+    private var setup: Task<Void, Never>?
+    private var lastSetup: Date?
+
+    private let cydeckRelay: MacCydeckRelay
     private(set) var claimOfferOpen = false
 
     init(
@@ -42,6 +46,7 @@ final class MacRemotePairingController {
         notifier: any RemotePairNotifier = SystemRemotePairNotifier(),
         secrets: any RemotePairSecretStore = KeychainRemotePairSecretStore()
     ) {
+        cydeckRelay = MacCydeckRelay(supportRoot: supportRoot)
         directory = supportRoot.appendingPathComponent("remote-pair", isDirectory: true)
         commandDirectory = directory.appendingPathComponent("commands", isDirectory: true)
         statusURL = directory.appendingPathComponent("status.json")
@@ -74,6 +79,7 @@ final class MacRemotePairingController {
             await host.preApprove(request)
         }
         await syncListener()
+        await cydeckRelay.start(service: service)
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
@@ -84,8 +90,10 @@ final class MacRemotePairingController {
     }
 
     func stop() async {
+        setup?.cancel()
         pollTask?.cancel()
         pollTask = nil
+        await cydeckRelay.stop()
         await host?.cancelAll(source: "app_stop")
         await service?.setRemotePairHandler(nil)
         await service?.setPreApprovalResolver(nil)
@@ -109,6 +117,7 @@ final class MacRemotePairingController {
     }
 
     func yieldToLocalOffer() async {
+        setup?.cancel()
         await host?.yieldToLocalOffer()
         if claimOfferOpen { await closeClaimOffer() }
     }
@@ -163,6 +172,7 @@ final class MacRemotePairingController {
     }
 
     func cancelRemoteRequest() async {
+        setup?.cancel()
         await host?.cancelAll(source: "mac_sheet")
         message = "원격 페어링 요청을 취소했습니다."
     }
@@ -199,6 +209,7 @@ final class MacRemotePairingController {
     }
 
     func disableRemoteApproval(forgetApprover: Bool) async {
+        setup?.cancel()
         guard let host else { return }
         guard await authenticator.authenticate(reason: "원격 승인 설정을 바꾸려면 인증하세요.") else {
             message = "인증하지 않아 설정을 바꾸지 않았습니다."
@@ -292,8 +303,36 @@ final class MacRemotePairingController {
         }
     }
 
+    private func requestOwnerSetup() {
+        guard setup == nil, let host, let context = hostContext(), let client = consent as? RemoteSudoConsentClient,
+              lastSetup.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
+        lastSetup = Date()
+        setup = Task {
+            defer { setup = nil }
+            let before = await host.currentSettings()
+            guard !Task.isCancelled else { return }
+            do {
+                if !before.isRemoteApprovalUsable {
+                    let device = try await client.enablePairing(for: context)
+                    guard !Task.isCancelled, hostContext() == context,
+                          await host.applyOwnerApproval(device, ifUnchanged: before) else {
+                        message = "승인 기기 설정을 확인하지 못했습니다."
+                        return
+                    }
+                }
+                await syncListener()
+                guard !Task.isCancelled, await host.listening else { return }
+                _ = await host.openWindow(source: "remote_owner")
+            } catch {
+                message = "RemoteSudo의 설정 승인이 완료되지 않았습니다."
+            }
+            await refresh()
+        }
+    }
+
     private func pollOnce() async {
         guard let host else { return }
+        await cydeckRelay.poll()
         await host.tick()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: commandDirectory.path)) ?? []
         for name in names.sorted() where name.hasSuffix(".json") {
@@ -303,11 +342,16 @@ final class MacRemotePairingController {
             guard let data, data.count < 4096,
                   let command = try? JSONDecoder().decode(RemotePairCommand.self, from: data) else { continue }
             switch command.command {
+            case "request-setup":
+                if let issuedAt = command.issuedAt, abs(issuedAt.timeIntervalSinceNow) < 20 {
+                    requestOwnerSetup()
+                }
             case "remote-open":
                 if case .refused(let reason) = await host.openWindow(source: "cli") {
                     message = Self.refusalText(reason)
                 }
             case "cancel":
+                setup?.cancel()
                 await host.cancelAll(source: "cli")
             default:
                 continue

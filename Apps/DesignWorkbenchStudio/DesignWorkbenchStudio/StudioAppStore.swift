@@ -121,6 +121,9 @@ final class StudioAppStore {
     var focusedProjectId: String?
     var unseenLiveAnnouncement: HubProjectSummary?
     var userBrowsingProjectList: Bool = false
+    #if os(iOS)
+    var liveRelayOffer: LiveRelayOffer?
+    #endif
     var showPairingSheet: Bool = false
     /// Window-chrome visibility owned by the macOS AppKit shell (`StudioWindowController`).
     /// The iOS `ContentView` keeps equivalent local `@State` and ignores these.
@@ -554,6 +557,14 @@ final class StudioAppStore {
     }
 
     func handleIncomingURL(_ url: URL) {
+        #if os(iOS)
+        if url.scheme == "design-workbench", url.host == "cydeck-live" {
+            guard let offer = LiveRelayOffer(url: url) else { actionError = "올바른 Cydeck 연결 요청이 아닙니다."; return }
+            showPairingSheet = false
+            liveRelayOffer = offer
+            return
+        }
+        #endif
         if url.isFileURL && url.pathExtension.lowercased() == "dwcanvas" {
             openStandaloneCanvas(url: url)
             return
