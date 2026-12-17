@@ -15,6 +15,9 @@ enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
     case specimen
     case draft
     case scene3D
+    #if os(macOS)
+    case nativePreview
+    #endif
 
     var id: String { rawValue }
 
@@ -24,6 +27,9 @@ enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
         case .specimen: "Specimen"
         case .draft: "Draft HTML"
         case .scene3D: "3D Scene"
+        #if os(macOS)
+        case .nativePreview: "앱 시연"
+        #endif
         }
     }
 
@@ -33,6 +39,9 @@ enum CenterStageMode: String, CaseIterable, Identifiable, Sendable {
         case .specimen: "square.grid.2x2"
         case .draft: "safari"
         case .scene3D: "cube.transparent"
+        #if os(macOS)
+        case .nativePreview: "macwindow"
+        #endif
         }
     }
 }
@@ -128,6 +137,14 @@ final class StudioAppStore {
     var macHub: MacStudioHub?
     private var localEventTask: Task<Void, Never>?
     private var subscribedLocalEngineInfo: (projectId: String, subId: UUID)?
+    /// Established only by a successful Mac workspace open. Session JSON and live updates cannot opt in.
+    private var nativePreviewProject: (id: String, directory: String)?
+
+    private var canPreviewNativeApp: Bool {
+        guard let project = nativePreviewProject, project.id == focusedProjectId,
+              session != nil, !isSamplePreview, !canvasEditor.isStandaloneMode else { return false }
+        return hubProjects.contains { $0.projectId == project.id && $0.projectDir == project.directory }
+    }
     #endif
     #if os(iOS)
     var iosHubClient: IOSPairedHubClient?
@@ -243,6 +260,9 @@ final class StudioAppStore {
         if supports3D {
             stages.append(.scene3D)
         }
+        #if os(macOS)
+        if canPreviewNativeApp { stages.insert(.nativePreview, at: 0) }
+        #endif
         return stages
     }
 
@@ -475,13 +495,15 @@ final class StudioAppStore {
 
     private func connectToHubProject(_ project: HubProjectSummary) async {
         #if os(macOS)
-        let prevClosingId = (focusedProjectId != project.projectId) ? focusedProjectId : nil
+        guard project.projectId == focusedProjectId else { return }
+        let prevClosingId = subscribedLocalEngineInfo?.projectId
         let prevEngine = macHub?.workspaceEngine
         #endif
         stopBackgroundTasks()
         #if os(macOS)
-        if let prevEngine, let prevClosingId {
+        if let prevEngine, let prevClosingId, prevClosingId != project.projectId {
             await prevEngine.closeProjectSession(projectId: prevClosingId)
+            guard focusedProjectId == project.projectId else { return }
         }
         #endif
 
@@ -506,8 +528,13 @@ final class StudioAppStore {
 
         do {
             let response = try await engine.openProjectSession(projectId: project.projectId)
+            guard focusedProjectId == project.projectId, activeTarget == localTarget else { return }
+            if NativePreviewStage.supports(projectDirectory: project.projectDir) {
+                nativePreviewProject = (project.projectId, project.projectDir)
+            }
             applySessionSnapshot(response, initialLoad: true)
             await loadProjectCanvas(projectId: project.projectId, target: localTarget)
+            guard focusedProjectId == project.projectId, activeTarget == localTarget else { return }
             connectionPhase = .connected
             startLocalEngineEventStream(engine: engine, projectId: project.projectId)
         } catch {
@@ -885,6 +912,8 @@ final class StudioAppStore {
         pushDebounceTask?.cancel()
         pushDebounceTask = nil
         #if os(macOS)
+        nativePreviewProject = nil
+        if centerStageMode == .nativePreview { centerStageMode = .specimen }
         localEventTask?.cancel()
         localEventTask = nil
         if let info = subscribedLocalEngineInfo, let engine = macHub?.workspaceEngine {
@@ -987,6 +1016,13 @@ final class StudioAppStore {
         applyRemoteLiveState(response.liveState, force: initialLoad)
 
         if initialLoad {
+            #if os(macOS)
+            if canPreviewNativeApp, let directory = nativePreviewProject?.directory,
+               NativePreviewStage.isConfigured(projectDirectory: directory) {
+                centerStageMode = .nativePreview
+                return
+            }
+            #endif
             if !response.drafts.isEmpty {
                 centerStageMode = .draft
             } else if response.session.project.platforms.contains(.threeD) {

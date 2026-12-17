@@ -77,6 +77,7 @@ struct PureMetalWindowIntegrationTests {
             case .specimen: #expect(controller.centerContainer.current is SwiftalSpecimenViewController)
             case .draft: #expect(controller.centerContainer.current is SwiftalDraftStageViewController)
             case .scene3D: #expect(controller.centerContainer.current is Scene3DMetalViewController)
+            case .nativePreview: Issue.record("unexpected native preview for sample")
             case .projectBrowser: Issue.record("unexpected project browser")
             }
             for container in [controller.sidebarContainer, controller.centerContainer, controller.inspectorContainer] {
@@ -91,6 +92,36 @@ struct PureMetalWindowIntegrationTests {
         #expect(controller.centerContent == .projectBrowser)
         #expect(controller.inspectorContent == .empty)
         expectNoSwiftUI(controller, "projectBrowser (return)")
+    }
+
+    @Test("Only an opted-in local workspace can route to a native controller")
+    func nativePreviewRouting() {
+        let (store, bridge, controller) = makeWindow()
+        store.loadSamplePreview()
+        bridge.refreshNow()
+        var shell = bridge.shell
+        #expect(!store.availableStages.contains(.nativePreview))
+        shell.activeProjectDir = "/tmp/code-project"
+        shell.stage = .nativePreview
+        shell.availableStages.insert(.nativePreview, at: 0)
+        #expect(StudioWindowController.centerContent(for: shell) == .specimen)
+        shell.isSamplePreview = false
+        shell.availableStages = [.draw, .specimen]
+        #expect(StudioWindowController.centerContent(for: shell) == .specimen)
+        shell.availableStages.insert(.nativePreview, at: 0)
+        #expect(StudioWindowController.centerContent(for: shell) == .nativePreview(projectDirectory: "/tmp/code-project"))
+        #expect(StudioWindowController.inspectorContent(for: shell) == .empty)
+        shell.activeProjectDir = "/tmp/another-project"
+        #expect(StudioWindowController.centerContent(for: shell) == .nativePreview(projectDirectory: "/tmp/another-project"))
+        // Rebuild the toolbar on gaining and losing the native capability, without loading any code.
+        shell.stage = .specimen
+        controller.apply(shell)
+        let stageGroup = { controller.window?.toolbar?.items.compactMap { $0 as? NSToolbarItemGroup }.first }
+        #expect(stageGroup()?.subitems.count == 3)
+        #expect(stageGroup()?.selectedIndex == 2)
+        controller.apply(bridge.shell)
+        #expect(stageGroup()?.subitems.count == 4)
+        #expect(stageGroup()?.selectedIndex == 1)
     }
 
     @Test("Canvas Tokens tab and stage inspector never share one controller")

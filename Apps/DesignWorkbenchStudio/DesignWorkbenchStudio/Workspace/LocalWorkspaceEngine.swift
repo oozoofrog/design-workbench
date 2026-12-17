@@ -92,7 +92,7 @@ actor LocalWorkspaceEngine {
         supportRoot: URL? = nil,
         hostId: String = "h_local",
         hostName: String = Host.current().localizedName ?? "Mac",
-        appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0",
+        appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0",
         compileHandler: CompileHandler? = nil
     ) {
         let resolvedRoot = supportRoot ?? {

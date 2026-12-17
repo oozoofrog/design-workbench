@@ -17,7 +17,8 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         static let inspector = NSToolbarItem.Identifier("studio.inspector")
     }
 
-    private static let stages: [CenterStageMode] = [.draw, .specimen, .draft, .scene3D]
+    private static let designStages: [CenterStageMode] = [.draw, .specimen, .draft, .scene3D]
+    private var toolbarStages = StudioWindowController.designStages
 
     private let store: StudioAppStore
     private let bridge: StudioViewStateBridge
@@ -34,11 +35,15 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
     private var statusItem: NSMenuToolbarItem?
     private var inspectorToolbarItem: NSToolbarItem?
     private var lastShell: StudioShellSnapshot?
+    private var windowClosed = false
 
     // MARK: Pane containers
 
     enum SidebarContent: Equatable { case layers, projects }
-    enum CenterContent: Equatable { case projectBrowser, canvas, specimen, draft, scene3D }
+    enum CenterContent: Equatable {
+        case projectBrowser, canvas, specimen, draft, scene3D
+        case nativePreview(projectDirectory: String)
+    }
     enum InspectorContent: Equatable { case canvas, stage, empty }
 
     let sidebarContainer = StudioPaneContainerViewController(identifier: "studio.sidebar")
@@ -125,24 +130,52 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func windowWillClose(_ notification: Notification) {
+        windowClosed = true
+        if case .nativePreview = centerContent {
+            centerContainer.show(StudioPlaceholderViewController(message: ""))
+            centerContent = nil
+        }
+    }
+
+    override func showWindow(_ sender: Any?) {
+        if windowClosed {
+            windowClosed = false
+            apply(bridge.shell)
+        }
+        super.showWindow(sender)
+    }
+
     /// Mirrors a shell snapshot into the toolbar, title and split-view collapse state.
     func apply(_ shell: StudioShellSnapshot) {
         lastShell = shell
         window?.title = shell.windowTitle
         window?.subtitle = shell.activeProjectName == nil ? "" : (shell.activeProjectDir ?? "")
 
+        // Keep the original icon group on ordinary projects. On code-enabled projects
+        // name the available stages explicitly, including the app itself.
+        let stages = shell.availableStages.contains(.nativePreview) ? shell.availableStages : Self.designStages
+        if stages != toolbarStages {
+            toolbarStages = stages
+            if let toolbar = window?.toolbar,
+               let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == Item.stage }) {
+                toolbar.removeItem(at: index)
+                toolbar.insertItem(withItemIdentifier: Item.stage, at: index)
+            }
+        }
         if let stageGroup {
             let hasWorkspace = shell.hasSession
-            if let index = Self.stages.firstIndex(of: shell.stage), stageGroup.selectedIndex != index {
+            if let index = stages.firstIndex(of: shell.stage), stageGroup.selectedIndex != index {
                 stageGroup.selectedIndex = index
             }
-            for (index, stage) in Self.stages.enumerated() where index < stageGroup.subitems.count {
+            for (index, stage) in stages.enumerated() where index < stageGroup.subitems.count {
                 stageGroup.subitems[index].isEnabled = hasWorkspace && shell.availableStages.contains(stage)
             }
             stageGroup.isEnabled = hasWorkspace
         }
         projectBrowserItem?.isEnabled = !shell.isProjectBrowser
-        grayscaleItem?.isEnabled = shell.hasSession && shell.stage != .scene3D
+        let isNative = shell.stage == .nativePreview
+        grayscaleItem?.isEnabled = shell.hasSession && shell.stage != .scene3D && !isNative
         grayscaleItem?.image = symbol(
             shell.grayscaleSilhouette ? "circle.lefthalf.filled.inverse" : "circle.lefthalf.filled",
             "흑백 실루엣"
@@ -150,11 +183,11 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         grayscaleItem?.toolTip = "흑백 와이어프레임 실루엣 테스트: 색상·서체를 제거해 구조 차이만 비교"
         statusItem?.title = shell.connectionLabel
         statusItem?.image = symbol(Self.connectionSymbol(for: shell), shell.connectionLabel)
-        inspectorToolbarItem?.isEnabled = !shell.isProjectBrowser
+        inspectorToolbarItem?.isEnabled = !shell.isProjectBrowser && !isNative
 
         let showChrome = !shell.isProjectBrowser
         setCollapsed(sidebarItem, !(showChrome && shell.isLayersSidebarVisible))
-        setCollapsed(inspectorItem, !(showChrome && shell.isInspectorVisible))
+        setCollapsed(inspectorItem, !(showChrome && !isNative && shell.isInspectorVisible))
 
         swapPanes(for: shell)
         projectSidebarVC?.update(shell)
@@ -172,6 +205,10 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         if shell.isProjectBrowser { return .projectBrowser }
         if shell.stage == .draw || shell.isStandaloneCanvas { return .canvas }
         switch shell.stage {
+        case .nativePreview:
+            guard shell.hasSession, !shell.isSamplePreview, shell.availableStages.contains(.nativePreview),
+                  let directory = shell.activeProjectDir else { return .specimen }
+            return .nativePreview(projectDirectory: directory)
         case .specimen: return .specimen
         case .draft: return .draft
         case .scene3D: return .scene3D
@@ -181,6 +218,7 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
     static func inspectorContent(for shell: StudioShellSnapshot) -> InspectorContent {
         if isCanvasActive(shell) { return .canvas }
+        if shell.stage == .nativePreview { return .empty }
         return shell.hasSession ? .stage : .empty
     }
 
@@ -200,6 +238,7 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
         let center = Self.centerContent(for: shell)
         if center != centerContent {
+            if windowClosed, case .nativePreview = center { return }
             centerContent = center
             switch center {
             case .projectBrowser: centerContainer.show(makeProjectBrowser())
@@ -207,6 +246,9 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
             case .specimen: centerContainer.show(makeSpecimen())
             case .draft: centerContainer.show(makeDraftStage())
             case .scene3D: centerContainer.show(makeScene3D())
+            case .nativePreview(let directory):
+                // The container is the only owner. Swapping projects or stages drops the live Metal host.
+                centerContainer.show(NativePreviewStage(projectDirectory: directory))
             }
         }
 
@@ -447,17 +489,19 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         let sidebarVisible = !sidebarItem.isCollapsed
         let inspectorVisible = !inspectorItem.isCollapsed
         if store.isLayersSidebarVisible != sidebarVisible { store.isLayersSidebarVisible = sidebarVisible }
-        if store.isInspectorVisible != inspectorVisible { store.isInspectorVisible = inspectorVisible }
+        if shell.stage != .nativePreview, store.isInspectorVisible != inspectorVisible {
+            store.isInspectorVisible = inspectorVisible
+        }
     }
 
     // MARK: Toolbar actions
 
     @objc private func stageChanged(_ sender: NSToolbarItemGroup) {
-        guard Self.stages.indices.contains(sender.selectedIndex) else { return }
-        let stage = Self.stages[sender.selectedIndex]
+        guard toolbarStages.indices.contains(sender.selectedIndex) else { return }
+        let stage = toolbarStages[sender.selectedIndex]
         if store.availableStages.contains(stage) {
             store.centerStageMode = stage
-        } else if let current = Self.stages.firstIndex(of: store.centerStageMode) {
+        } else if let current = toolbarStages.firstIndex(of: store.centerStageMode) {
             sender.selectedIndex = current
         }
     }
@@ -511,14 +555,19 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
             return item
 
         case Item.stage:
-            let group = NSToolbarItemGroup(
-                itemIdentifier: identifier,
-                images: Self.stages.map { symbol($0.systemImage, $0.title) ?? NSImage() },
-                selectionMode: .selectOne,
-                labels: Self.stages.map(\.title),
-                target: self,
-                action: #selector(stageChanged(_:))
-            )
+            let labels = toolbarStages.map(\.title)
+            let group: NSToolbarItemGroup
+            if toolbarStages.contains(.nativePreview) {
+                group = NSToolbarItemGroup(
+                    itemIdentifier: identifier, titles: labels, selectionMode: .selectOne,
+                    labels: labels, target: self, action: #selector(stageChanged(_:))
+                )
+            } else {
+                group = NSToolbarItemGroup(
+                    itemIdentifier: identifier, images: toolbarStages.map { symbol($0.systemImage, $0.title) ?? NSImage() },
+                    selectionMode: .selectOne, labels: labels, target: self, action: #selector(stageChanged(_:))
+                )
+            }
             group.controlRepresentation = .expanded
             group.label = "Stage"
             stageGroup = group
@@ -526,6 +575,7 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
         case Item.grayscale:
             let item = NSToolbarItem(itemIdentifier: identifier)
+            item.autovalidates = false
             item.label = "흑백 실루엣"
             item.image = symbol("circle.lefthalf.filled", "흑백 실루엣")
             item.isBordered = true
@@ -546,6 +596,7 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
         case Item.inspector:
             let item = NSToolbarItem(itemIdentifier: identifier)
+            item.autovalidates = false
             item.label = "Inspector"
             item.image = symbol("sidebar.right", "Inspector")
             item.isBordered = true
@@ -563,6 +614,18 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if store.centerStageMode != .nativePreview { addPreviewControls(to: menu) }
+        let pairing = NSMenuItem(title: "기기 페어링…", action: #selector(MacStudioActions.showPairing(_:)), keyEquivalent: "")
+        pairing.target = actions
+        menu.addItem(pairing)
+        if store.activeTarget != nil || store.isSamplePreview {
+            let disconnect = NSMenuItem(title: "Disconnect", action: #selector(disconnectProject(_:)), keyEquivalent: "")
+            disconnect.target = self
+            menu.addItem(disconnect)
+        }
+    }
+
+    private func addPreviewControls(to menu: NSMenu) {
         for mode in PreviewAppearanceMode.allCases {
             let item = NSMenuItem(title: "Appearance: \(mode.title)", action: #selector(setAppearance(_:)), keyEquivalent: "")
             item.target = self
@@ -575,14 +638,6 @@ final class StudioWindowController: NSWindowController, NSToolbarDelegate, NSWin
         contrast.state = store.previewHighContrast ? .on : .off
         menu.addItem(contrast)
         menu.addItem(.separator())
-        let pairing = NSMenuItem(title: "기기 페어링…", action: #selector(MacStudioActions.showPairing(_:)), keyEquivalent: "")
-        pairing.target = actions
-        menu.addItem(pairing)
-        if store.activeTarget != nil || store.isSamplePreview {
-            let disconnect = NSMenuItem(title: "Disconnect", action: #selector(disconnectProject(_:)), keyEquivalent: "")
-            disconnect.target = self
-            menu.addItem(disconnect)
-        }
     }
 
     // MARK: Helpers

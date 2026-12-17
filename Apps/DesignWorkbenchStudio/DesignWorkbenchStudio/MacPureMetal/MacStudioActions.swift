@@ -133,7 +133,8 @@ final class MacStudioActions: NSObject, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let hasSelection = !editor.selectedNodeIds.isEmpty
-        let canvasActive = store.session != nil || editor.isStandaloneMode
+        let hasWorkspace = store.session != nil || editor.isStandaloneMode
+        let canvasActive = hasWorkspace && store.centerStageMode != .nativePreview
         switch item.action {
         case #selector(saveCanvas(_:)):
             return editor.isStandaloneMode
@@ -154,7 +155,7 @@ final class MacStudioActions: NSObject, NSMenuItemValidation {
             item.state = SMAppService.mainApp.status == .enabled ? .on : .off
             return true
         case #selector(returnToProjectBrowser(_:)):
-            return canvasActive
+            return hasWorkspace
         default:
             return true
         }

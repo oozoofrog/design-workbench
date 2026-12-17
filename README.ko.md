@@ -19,6 +19,8 @@
 
 순수 Swift 6 구성입니다. **Node.js/npm 의존성, Web UI, 터널이 없습니다.** macOS 15+ 및 Xcode 27(Swift 6)이 필요합니다.
 
+Studio는 Swiftail 네트워크 라이브러리도 사용합니다. 현재 빌드 스크립트는 Apple Silicon, `eyebuild`와 쓰기 가능한 `/Volumes/InternalFast`를 사용합니다. 처음 빌드할 때 `Apps/DesignWorkbenchStudio/Tools/build-swiftail-kit.sh`를 먼저 실행하세요. CLI만 사용할 때는 이 단계가 필요 없습니다.
+
 ```sh
 # 1. 네이티브 CLI 빌드 후 PATH에 연결 (Packages/DesignWorkbench)
 swift build -c release --package-path Packages/DesignWorkbench
@@ -37,6 +39,41 @@ design-workbench open --project /tmp/my-synth-app
 ```
 
 Mac 메뉴 막대의 **Design Studio**(또는 1회 페어링한 iPhone/iPad)에서 프로젝트를 골라 **Canvas** 탭에서 직접 디자인을 편집하거나 후보를 비교하고 다이얼을 조정한 뒤 **승인 · 확정**을 누르면 `.design-env/decisions.json` 저장과 동시에 전체 디자인 환경이 컴파일됩니다. 프로젝트 세션 없이 독립 `.dwcanvas` 문서를 열거나 새로 그릴 수도 있습니다.
+
+### Mac에서 코드 온 디맨드와 실시간 뷰 사용하기
+
+Design Studio 0.2.0은 Mac과 iPhone에서 [Swiftal 0.15.0](https://github.com/oozoofrog/Swiftal/releases/tag/v0.15.0)의 SwiftalPreview를 사용합니다. Xcode가 이 버전을 자동으로 가져옵니다. 아래 절차는 Mac 앱에 컴파일용 모듈과 XPC 서비스를 넣고 동작을 확인합니다. 마지막 등록 명령에는 신뢰하는 프로젝트와 시연 코드만 지정하세요.
+
+```sh
+tools=Apps/DesignWorkbenchStudio/Tools
+project=/absolute/path/to/Cydeck
+work="$(mktemp -d)"
+xcodebuild -project Apps/DesignWorkbenchStudio/DesignWorkbenchStudio.xcodeproj \
+  -scheme DesignWorkbenchStudio -derivedDataPath "$work/dd" \
+  -destination 'platform=macOS,arch=arm64' -configuration Release CODE_SIGN_IDENTITY=- build
+swiftal="$work/dd/SourcePackages/checkouts/Swiftal"
+products="$work/dd/Build/Products/Release"
+"$tools/package-preview.sh" "$products"
+"$tools/check-preview-exchange.sh" "$products" examples/previews/LocalView.swift
+"$tools/register-preview.sh" "$products/DesignWorkbenchStudio.app" "$products" \
+  "$project" "$PWD/examples/previews/Cydeck"
+```
+
+**앱 시연 → 코드 열기**에서 1 MiB 이하의 UTF-8 Swift 파일을 불러옵니다. 파일 열기, 리디렉션 없는 HTTPS, 상대방과 직접 연결, 같은 Mac의 XPC, 암호화한 텍스트를 지원합니다. 텍스트는 줄 순서가 달라지거나 일부가 중복돼도 복원할 수 있습니다. 원문 복원 키는 별도의 신뢰하는 경로로 전달하세요. 앱 전용 XPC 서비스는 암호문 한 건을 메모리에 최대 2분간 보관하며 한 번만 읽을 수 있습니다.
+
+받은 Swift 소스는 원문을 확인하고 실행을 승인해야 컴파일됩니다. 실행된 코드는 Studio와 같은 권한을 가지므로 출처와 내용을 모두 확인하세요. [단일 파일 예시](examples/previews/LocalView.swift)의 진입점은 `@MainActor func makePreview() throws -> NSViewController`입니다. 등록한 로컬 프로젝트는 호스트와 빌드 결과의 해시가 일치할 때 자동으로 열립니다. Studio, Xcode, 프로젝트나 시연 코드가 바뀌면 **프로젝트 갱신**으로 다시 컴파일하세요. 화면을 닫으면 렌더링 자원을 반환하고, 로드된 Swift 코드의 메모리는 Studio를 종료할 때 반환합니다.
+
+**실시간 뷰** 메뉴에서 선택한 Swiftal 뷰 하나를 공유하거나 상대 화면을 연결합니다. 앱을 독립 실행하려면 `"$tools/prepare-live-app.py" "$project" "$swiftal" CydeckMenu "$work/developer-app"`으로 만든 복사본을 앱의 로컬 빌드 절차로 빌드합니다. 이 도구는 main.swift를 쓰는 SwiftPM 앱에 적용합니다. 개발용 복사본에만 추가되는 메뉴 막대의 **Swiftal 뷰 공유**에서 창을 선택하고 조작을 허용하세요. 상대방의 포인터 이동, 클릭, 드래그, 스크롤이 실제로 그 뷰에 반영됩니다. 주소와 포트, 초대 키를 상대방에게 안전하게 전달하세요. 직접 연결은 TCP로 서로 도달할 수 있는 환경에서 작동합니다. 포트를 자동 개방하거나 중계 서버를 설정하지 않습니다. 초대는 2분, 연결은 최대 15분간 유효합니다. 공유 메뉴나 Studio에서 언제든 중지할 수 있습니다.
+
+### iPhone에서 Mac의 뷰 조작하기
+
+같은 Xcode 프로젝트의 **DesignWorkbenchStudio-iOS** 스킴을 선택하고 개발 팀을 지정해 iPhone에 설치합니다. Swift 소스의 컴파일과 실행은 Mac이 담당합니다. iPhone은 Mac에서 선택한 뷰를 표시하고 터치 입력을 돌려보냅니다.
+
+1. Mac의 **앱 시연 → 실시간 뷰 → 실시간 뷰 공유**에서 조작을 허용합니다. 독립 실행 중인 개발용 앱에서는 **Swiftal 뷰 공유 → 원하는 뷰 → 이 뷰 공유 및 조작 허용**을 누른 뒤 메뉴를 다시 엽니다. iPhone에서 접근할 수 있는 Mac 주소를 선택하고 공유한 뷰를 화면에 유지합니다.
+2. iPhone의 Design Studio에서 **실시간 뷰 → 초대 QR 코드 스캔**으로 초대를 읽습니다. 주소를 확인하고 **연결**을 누릅니다. 카메라를 사용할 수 없다면 주소와 포트, 일회용 초대 키를 직접 입력합니다. 기존 프로젝트 페어링은 필요 없습니다.
+3. 탭하면 클릭하고 한 손가락으로 쓸면 스크롤합니다. 0.4초 이상 길게 누른 뒤 움직이면 드래그합니다. **연결 해제**를 누르거나 앱을 백그라운드로 보내면 연결이 종료됩니다. 다시 연결하려면 Mac에서 새 초대를 만듭니다.
+
+초대 QR 코드에는 조작 권한을 주는 일회용 키가 들어 있습니다. 신뢰하는 기기에서만 스캔하세요.
 
 ---
 

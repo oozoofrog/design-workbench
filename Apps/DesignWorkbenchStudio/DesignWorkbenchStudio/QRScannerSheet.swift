@@ -24,7 +24,7 @@ struct QRScannerSheet: View {
                         }
                         .ignoresSafeArea()
 
-                        Text(scanError ?? "Point the camera at the design-workbench review QR code.")
+                        Text(scanError ?? "화면 안에 QR 코드를 맞춰 주세요.")
                             .font(.caption)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
@@ -33,11 +33,11 @@ struct QRScannerSheet: View {
                     }
                 case .notDetermined:
                     ContentUnavailableView {
-                        Label("Camera Permission Needed", systemImage: "camera")
+                        Label("카메라 사용 권한이 필요합니다", systemImage: "camera")
                     } description: {
-                        Text("Allow camera access to scan Design Workbench review QR codes.")
+                        Text("QR 코드를 스캔하려면 카메라 접근을 허용하세요.")
                     } actions: {
-                        Button("Enable Camera") {
+                        Button("카메라 허용") {
                             Task {
                                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                                 authorizationStatus = granted ? .authorized : .denied
@@ -47,17 +47,17 @@ struct QRScannerSheet: View {
                     }
                 default:
                     ContentUnavailableView {
-                        Label("Camera Access Unavailable", systemImage: "camera.metering.unknown")
+                        Label("카메라를 사용할 수 없습니다", systemImage: "camera.metering.unknown")
                     } description: {
-                        Text("Paste the review URL manually or enable Camera access in Settings.")
+                        Text("연결 정보를 직접 입력하거나 설정에서 카메라 접근을 허용하세요.")
                     }
                 }
             }
-            .navigationTitle("Scan Review QR")
+            .navigationTitle("QR 코드 스캔")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("취소") { dismiss() }
                 }
             }
         }
@@ -111,14 +111,14 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            onError?("Camera input is unavailable on this device.")
+            onError?("이 기기에서 카메라를 사용할 수 없습니다.")
             return
         }
         session.addInput(input)
 
         let output = AVCaptureMetadataOutput()
         guard session.canAddOutput(output) else {
-            onError?("QR metadata capture is unsupported.")
+            onError?("이 기기에서 QR 코드를 스캔할 수 없습니다.")
             return
         }
         session.addOutput(output)

@@ -17,6 +17,9 @@ struct ContentView: View {
     @State private var showInspector: Bool = true
     @State private var showLayersSidebar: Bool = true
     @State private var showQRScanner: Bool = false
+    #if canImport(SwiftalPreview)
+    @State private var showLiveView = false
+    #endif
     @State private var showStandaloneImporter: Bool = false
     @State private var showStandaloneExporter: Bool = false
     @State private var standaloneExportData: Data = Data()
@@ -105,6 +108,11 @@ struct ContentView: View {
                 store.handleIncomingInput(scanned)
             }
         }
+        #if canImport(SwiftalPreview)
+        .fullScreenCover(isPresented: $showLiveView) {
+            LivePreviewPhone()
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -369,6 +377,17 @@ struct ContentView: View {
                 }
                 .padding(.top, 24)
 
+                #if canImport(SwiftalPreview)
+                VStack(spacing: 6) {
+                    liveButton
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    Text("페어링 없이 Mac에서 실행 중인 앱을 조작합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                #endif
+
                 pairedHubSection
 
                 GroupBox {
@@ -555,8 +574,22 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    #if canImport(SwiftalPreview)
+    private var liveButton: some View {
+        Button { showLiveView = true } label: {
+            Label("실시간 뷰", systemImage: "macbook.and.iphone")
+        }
+        .accessibilityIdentifier("studio.live.open")
+    }
+    #endif
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        #if canImport(SwiftalPreview)
+        if store.session != nil || store.canvasEditor.isStandaloneMode {
+            ToolbarItem(placement: .topBarLeading) { liveButton }
+        }
+        #endif
         if store.session != nil {
             if store.hubModeEnabled || !store.hubProjects.isEmpty {
                 ToolbarItem(placement: .navigation) {

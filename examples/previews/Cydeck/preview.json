@@ -1,0 +1,5 @@
+{
+  "libraries": [{ "name": "CydeckCore", "sources": "Sources/CydeckCore" }],
+  "sources": "Sources/CydeckMenu",
+  "resourceDirectories": ["Fonts", "Resources"]
+}

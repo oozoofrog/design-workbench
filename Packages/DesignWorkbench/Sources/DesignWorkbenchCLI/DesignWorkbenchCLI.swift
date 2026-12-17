@@ -6,7 +6,7 @@ import Foundation
 import Darwin
 #endif
 
-let designWorkbenchVersion = "0.1.0"
+let designWorkbenchVersion = "0.2.0"
 
 struct CLIError: Error, CustomStringConvertible {
     let message: String
